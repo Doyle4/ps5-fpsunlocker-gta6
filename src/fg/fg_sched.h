@@ -48,7 +48,36 @@ struct fg_pace_ctl {
     uint32_t vrr_flags;       /* raw[4] (+0x10 flags word) */
     uint16_t vrr_min_hz;      /* +0x30 VRR min Hz */
     uint16_t vrr_max_hz;      /* +0x32 VRR max Hz */
-    uint32_t atw_pad;
+    /* Read-only sceAgcDriverSubmitDcb probe (Step 1 of Bidirectional Smooth FG) */
+    uint32_t dcb_calls;       /* total sceAgcDriverSubmitDcb calls */
+    uint32_t dcb_snap_done;   /* 1 once a frame DCB snapshot was captured */
+    uint64_t dcb_a0;          /* arg0 (rdi) of captured call */
+    uint64_t dcb_a1;          /* arg1 (rsi) of captured call */
+    uint64_t dcb_a2;          /* arg2 (rdx) of captured call */
+    uint64_t dcb_a3;          /* arg3 (rcx) of captured call */
+    uint64_t dcb_a4;          /* arg4 (r8)  of captured call */
+    uint64_t dcb_a5;          /* arg5 (r9)  of captured call */
+    uint64_t dcb_words[8];    /* first 8 qwords of descriptor pointer (if canonical) */
+    uint32_t dcb_tail[16];    /* last 16 PM4 dwords of command buffer (EOP flip area) */
+    uint32_t dcb_flip_off;    /* dword index in ib1 matching vo_handle/flipArg, or 0xffffffff */
+    uint32_t dcb_flip_ctx[8]; /* 8 dwords around dcb_flip_off in ib1 */
+    uint32_t sf_calls;        /* total sceAgcDcbSetFlip calls */
+    uint32_t sf_buf;          /* last display_buffer_index */
+    uint32_t sf_mode;         /* last flip_mode */
+    uint32_t sf_pkt0;         /* PM4 header dword[0] returned by sceAgcDcbSetFlip */
+    uint64_t sf_arg;          /* last flip_arg */
+    uint64_t fn_dcb_set_flip; /* late-resolved libSceAgc sceAgcDcbSetFlip (writable) */
+    /* Mode 2 (Smooth Bidirectional N-1<->N) flip-holdback mailbox */
+    uint32_t held_armed;      /* 1 = fg_hook_dcb_set_flip suppressed flip, awaiting SubmitDcb */
+    uint32_t held_seq;        /* increments after SubmitDcb kicks held frame N to GPU */
+    uint32_t held_buf;        /* held swapchain buffer index (0 or 1) */
+    uint32_t held_mode;       /* held flip_mode */
+    uint32_t eop_val;         /* target 32-bit EOP fence value from IT_RELEASE_MEM */
+    uint32_t held_done;       /* increments once fg_pace_thread latches held frame N */
+    uint64_t held_arg;        /* held real flipArg */
+    uint64_t eop_va;          /* GPU EOP label address (from IT_RELEASE_MEM) */
+    uint32_t held_in_flight;  /* 1 while held frame N has not yet submitted real flip N */
+    uint32_t held_flush;      /* 1 = next frame arrived; wake fg_pace_thread to flip N now */
 };
 
 static inline uint32_t fg_sched_median3(uint32_t a, uint32_t b, uint32_t c) {

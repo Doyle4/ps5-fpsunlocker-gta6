@@ -23,11 +23,19 @@ static unsigned long       g_last_fps_ms = 0;
 static unsigned long       g_last_temp_ms = 0;
 static unsigned long       g_last_vrr_ms = 0;
 static uint64_t            g_last_fc = 0;
+static uint32_t            g_last_exec_cnt = 0;
 static int                 g_low_streak = 0;
 static int                 g_high_streak = 0;
 static int                 g_drs_low_streak = 0;
 static int                 g_drs_high_streak = 0;
 static int                 g_pause_120_active = 0;
+static int                 g_minigame_30_active = 0;
+static int                 g_pad_combo_held = 0;
+static int                 g_pad_shortcut_hooked = 0;
+static unsigned long       g_last_minigame_ms = 0;
+
+/* DualSense L1 (0x0400) + R1 (0x0800) + D-Pad Down (0x0040) */
+#define VT_MINIGAME_COMBO_MASK 0x00000c40u
 
 static unsigned long now_ms(void) {
     struct timespec t;
@@ -166,6 +174,7 @@ static void push_fg_ctrl_to_game(struct vt_state *st) {
     memset(&ctrl, 0, sizeof(ctrl));
     ctrl.fg_paused    = st->cfg.fg  ? 0u : 1u;
     ctrl.atw_disabled = st->cfg.atw ? 0u : 1u;
+    ctrl.fg_mode      = st->cfg.fg_mode ? 1u : 0u;
     g_io.write_mem((uint32_t)st->game_pid,
                    st->game_base + FG_RT_CTRL_RVA,
                    (const uint8_t *)&ctrl, sizeof(ctrl));
@@ -289,8 +298,13 @@ void vt_bridge_attach(uint32_t pid, uint64_t base) {
     g_st.game_base     = base;
     g_st.game_attached = 1;
     g_last_fc          = 0;
+    g_last_exec_cnt    = 0;
     g_low_streak       = 0;
     g_high_streak      = 0;
+    g_minigame_30_active  = 0;
+    g_pad_combo_held      = 0;
+    g_pad_shortcut_hooked = 0;
+    g_last_minigame_ms    = 0;
     g_last_fps_ms      = now_ms();
     install_timecycle_hook(&g_st);
     install_camera_hooks(&g_st);
@@ -316,9 +330,17 @@ void vt_bridge_detach(void) {
     g_st.fg_cave_conflict = 0;
     g_st.title_id[0]   = '\0';
     g_last_fc          = 0;
+    g_last_exec_cnt    = 0;
     g_low_streak       = 0;
     g_high_streak      = 0;
-    g_pause_120_active = 0;
+    g_minigame_30_active  = 0;
+    g_pad_combo_held      = 0;
+    g_pad_shortcut_hooked = 0;
+    g_last_minigame_ms    = 0;
+    g_pause_120_active    = 0;
+    g_minigame_30_active  = 0;
+    g_pad_combo_held      = 0;
+    g_pad_shortcut_hooked = 0;
 }
 
 void vt_bridge_poll(int timeout_ms) {
@@ -334,6 +356,40 @@ void vt_bridge_poll(int timeout_ms) {
         g_io.read_vrr(&g_st.vrr_on, &g_st.vrr_min_hz, &g_st.vrr_max_hz);
     }
     if (!g_st.game_attached || !g_io.read_mem) return;
+
+    /* DualSense L1 + R1 + D-Pad Down quick-toggle for 30 FPS Minigame Mode */
+    if (g_io.write_mem && g_st.cfg.fps > 30u) {
+        uint32_t btns = 0u;
+        if (g_io.read_mem((uint32_t)g_st.game_pid, g_st.game_base + VT_PAD_BTN_RVA,
+                          (uint8_t *)&btns, sizeof(btns)) == 0) {
+            int held = ((btns & VT_MINIGAME_COMBO_MASK) == VT_MINIGAME_COMBO_MASK);
+            if (held && !g_pad_combo_held && (now - g_last_minigame_ms >= 1000u)) {
+                uint8_t auto_lock = 0xffu;
+                g_last_minigame_ms = now;
+                g_minigame_30_active = !g_minigame_30_active;
+                if (!g_pause_120_active) {
+                    uint32_t tgt_fps = g_minigame_30_active ? 30u : g_st.cfg.fps;
+                    uint32_t ft_us = 1000000u / tgt_fps;
+                    g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_TARGET_FT_US_RVA,
+                                   (const uint8_t *)&ft_us, 4u);
+                    g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + VT_REQ_FRAMELOCK_RVA,
+                                   &auto_lock, 1u);
+                }
+                if (g_minigame_30_active) {
+                    if (g_io.log_fn)
+                        g_io.log_fn("INFO", "minigame30: L1+R1+Down -> 30 FPS");
+                    if (g_io.notify_fn)
+                        g_io.notify_fn("ViceTuner: Minigame Mode (30 FPS)\nPress L1+R1+Down to restore");
+                } else {
+                    if (g_io.log_fn)
+                        g_io.log_fn("INFO", "minigame30: L1+R1+Down -> restored %u FPS", g_st.cfg.fps);
+                    if (g_io.notify_fn)
+                        g_io.notify_fn("ViceTuner: Restored %u FPS", g_st.cfg.fps);
+                }
+            }
+            g_pad_combo_held = held;
+        }
+    }
 
     if (now - g_last_fps_ms < 500u) return;
     unsigned long dt = now - g_last_fps_ms;
@@ -353,43 +409,66 @@ void vt_bridge_poll(int timeout_ms) {
     if (g_last_fc > 0 && fc >= g_last_fc && dt > 0) {
         uint64_t dfc = fc - g_last_fc;
         g_st.live_fps = (float)dfc * 1000.0f / (float)dt;
-        /* #9: Universal Auto 120 FPS in Pause/Map menu on 120 Hz displays (works in
-         * FG, VRR LFC, and plain native modes — PostFX 3D frame counter pauses in
-         * Pause/Map and resumes immediately in gameplay). */
+        /* Universal Auto 120 FPS in Pause/Map menu on 120 Hz displays (works in
+         * FG, VRR LFC, and plain native modes — TAA2U/PSSR 3D upscaler stops in
+         * Pause/Map while Timecycle keeps ticking, and resumes immediately in gameplay). */
         if (g_st.hz120_active && g_st.cfg.fps > 0u && g_st.cfg.fps < 120u &&
-            fc > 500ull && g_io.write_mem) {
-            if (!g_pause_120_active && dfc <= 2ull) {
-                uint32_t ft120 = 8333u;
-                uint8_t auto_lock = 0xffu;
-                g_pause_120_active = 1;
-                g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_TARGET_FT_US_RVA,
-                               (const uint8_t *)&ft120, 4u);
-                g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + VT_REQ_FRAMELOCK_RVA,
-                               &auto_lock, 1u);
-                if (g_st.fg_reg_state != 0u) {
-                    struct fg_rt_ctrl ctrl;
-                    memset(&ctrl, 0, sizeof(ctrl));
-                    ctrl.fg_paused    = 1u;
-                    ctrl.atw_disabled = g_st.cfg.atw ? 0u : 1u;
-                    g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_RT_CTRL_RVA,
-                                   (const uint8_t *)&ctrl, sizeof(ctrl));
+            g_io.write_mem) {
+            uint32_t exec_now = 0u;
+            if (g_io.read_mem((uint32_t)g_st.game_pid,
+                              g_st.game_base + FG_RT_CTX_RVA + offsetof(struct fg_rt_ctx, exec_count),
+                              (uint8_t *)&exec_now, sizeof(exec_now)) == 0) {
+                if (g_last_exec_cnt > 0u && exec_now >= g_last_exec_cnt && exec_now > 350u) {
+                    uint32_t exec_dt = exec_now - g_last_exec_cnt;
+                    if (!g_pause_120_active && exec_dt <= 2u) {
+                        uint32_t ft120 = 8333u;
+                        uint8_t auto_lock = 0xffu;
+                        g_pause_120_active = 1;
+                        if (g_st.lfc_rate >= 0 || (g_st.cfg.lfc && !g_st.cfg.fg)) {
+                            uint32_t lfc_off = 1u;
+                            g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + LFC_RT_CTX_RVA,
+                                           (const uint8_t *)&lfc_off, sizeof(lfc_off));
+                        }
+                        g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_TARGET_FT_US_RVA,
+                                       (const uint8_t *)&ft120, 4u);
+                        g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + VT_REQ_FRAMELOCK_RVA,
+                                       &auto_lock, 1u);
+                        if (g_st.fg_reg_state != 0u) {
+                            struct fg_rt_ctrl ctrl;
+                            memset(&ctrl, 0, sizeof(ctrl));
+                            ctrl.fg_paused    = 1u;
+                            ctrl.atw_disabled = g_st.cfg.atw ? 0u : 1u;
+                            ctrl.fg_mode      = g_st.cfg.fg_mode ? 1u : 0u;
+                            g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_RT_CTRL_RVA,
+                                           (const uint8_t *)&ctrl, sizeof(ctrl));
+                        }
+                        if (g_io.log_fn)
+                            g_io.log_fn("INFO", "pause120: Pause/Map -> 120 FPS (exec_dt=%u)",
+                                        (unsigned)exec_dt);
+                    } else if (g_pause_120_active && exec_dt >= 5u) {
+                        uint32_t restore_fps = g_minigame_30_active ? 30u : g_st.cfg.fps;
+                        uint32_t ft_user = 1000000u / restore_fps;
+                        uint8_t auto_lock = 0xffu;
+                        g_pause_120_active = 0;
+                        g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_TARGET_FT_US_RVA,
+                                       (const uint8_t *)&ft_user, 4u);
+                        g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + VT_REQ_FRAMELOCK_RVA,
+                                       &auto_lock, 1u);
+                        if (g_st.fg_reg_state != 0u)
+                            push_fg_ctrl_to_game(&g_st);
+                        if (g_st.cfg.lfc && !g_st.cfg.fg) {
+                            uint32_t lfc_on = 0u;
+                            g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + LFC_RT_CTX_RVA,
+                                           (const uint8_t *)&lfc_on, sizeof(lfc_on));
+                        }
+                        if (g_io.log_fn)
+                            g_io.log_fn("INFO", "pause120: Gameplay -> restored %u FPS (exec_dt=%u)",
+                                        restore_fps, (unsigned)exec_dt);
+                    }
                 }
-                if (g_io.log_fn)
-                    g_io.log_fn("INFO", "pause120: Pause/Map -> 120 FPS (fc_dt=%llu)",
-                                (unsigned long long)dfc);
-            } else if (g_pause_120_active && dfc >= 8ull) {
-                uint32_t ft_user = 1000000u / g_st.cfg.fps;
-                uint8_t auto_lock = 0xffu;
-                g_pause_120_active = 0;
-                g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + FG_TARGET_FT_US_RVA,
-                               (const uint8_t *)&ft_user, 4u);
-                g_io.write_mem((uint32_t)g_st.game_pid, g_st.game_base + VT_REQ_FRAMELOCK_RVA,
-                               &auto_lock, 1u);
-                if (g_st.fg_reg_state != 0u)
-                    push_fg_ctrl_to_game(&g_st);
-                if (g_io.log_fn)
-                    g_io.log_fn("INFO", "pause120: Gameplay -> restored %u FPS (fc_dt=%llu)",
-                                g_st.cfg.fps, (unsigned long long)dfc);
+                if (!g_pad_shortcut_hooked && exec_now >= 10u && g_io.hook_pad_fn)
+                    g_pad_shortcut_hooked = g_io.hook_pad_fn((uint32_t)g_st.game_pid, g_st.game_base);
+                g_last_exec_cnt = exec_now;
             }
         }
         if (g_st.cfg.auto_fps == 40u || g_st.cfg.auto_fps == 60u) {
@@ -448,6 +527,8 @@ void vt_bridge_poll(int timeout_ms) {
             g_st.fg_avg_dt_us = fctx.avg_dt_us;
             g_st.fg_rate      = (uint32_t)fctx.game_flip_rate;
             g_st.fg_reg_state = fctx.reg_state;
+            if (fctx.exec_mode == 5u)
+                g_st.is_pro = 1; /* PSSR active -> definitely PS5 Pro */
             if (g_st.vrr_on < 0 && fctx.fg_buf_va != 0ull) {
                 struct fg_pace_ctl sched;
                 if (g_io.read_mem((uint32_t)g_st.game_pid,

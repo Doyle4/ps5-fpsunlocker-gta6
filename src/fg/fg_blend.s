@@ -201,6 +201,12 @@ fg_blend_main:
     v_cndmask_b32 v8, v8, v14, vcc
     v_cndmask_b32 v9, v9, v14, vcc
 
+    /* Mode selector at desc_va+0xcc: 0 = Low-Latency Forward (N+0.5), 1 = Smooth Bidirectional (N-1<->N) */
+    s_load_dword s41, s[0:1], 0xcc
+    s_waitcnt lgkmcnt(0)
+    s_cmp_eq_u32 s41, 0
+    s_cbranch_scc0 .Lbidi_path
+
     /* Forward-extrapolated sub-pixel coord qf = clamp(p + d, 0, [max_x, max_y]),
      * split into integer base (x0, y0) in (v10, v11) and bilinear frac (fx, fy) in (v4, v5) */
     v_add_f32 v10, v4, v8
@@ -476,6 +482,272 @@ fg_blend_main:
     v_cndmask_b32 v17, v17, v21, vcc
     v_cndmask_b32 v18, v18, v22, vcc
     v_cndmask_b32 v19, v19, v23, vcc
+    s_branch .Lstore
+
+    /* Mode 2 (Smooth): Bidirectional N-1 <-> N interpolation at t = 0.5.
+     * Full Guard A (velocity consistency) + Guard B (destination static HUD) +
+     * Guard C (HUD zones) + Depth Disocclusion Guard + 4-tap subpixel bilinear
+     * on both prev(p+d) and curr(p-d) + strict 0.10 color match -> clean curr(p) fallback. */
+.Lbidi_path:
+    v_and_b32 v28, s44, v8
+    v_and_b32 v29, s44, v9
+    v_add_f32 v28, v28, v29
+    s_mov_b32 s40, 0x3e800000           /* 0.25 px motion floor */
+    v_cmp_le_f32 vcc, s40, v28          /* vcc = 1 where |dx|+|dy| >= 0.25 */
+    s_cbranch_vccz .Lbidi_static        /* static / HUD wave -> keep crisp curr(p) */
+
+    /* Subpixel q_curr = clamp(p - d, 0, [max_x, max_y]): (xc, yc) in (v12, v13), (fxc, fyc) in (v14, v30).
+     * Keep v6, v7 (half_out/vel) and v8, v9 (dx, dy) intact for Guard A below. */
+    v_cvt_f32_u32 v26, s39              /* float(max_x) */
+    v_cvt_f32_u32 v27, s52              /* float(max_y) */
+    v_sub_f32 v12, v4, v8
+    v_sub_f32 v13, v5, v9
+    v_max_f32 v12, 0.0, v12
+    v_max_f32 v13, 0.0, v13
+    v_min_f32 v12, v26, v12
+    v_min_f32 v13, v27, v13
+    v_floor_f32 v28, v12
+    v_floor_f32 v29, v13
+    v_sub_f32 v14, v12, v28             /* fxc in [0, 1) */
+    v_sub_f32 v30, v13, v29             /* fyc in [0, 1) */
+    v_cvt_u32_f32 v12, v28              /* xc */
+    v_cvt_u32_f32 v13, v29              /* yc */
+
+    /* Subpixel q_prev = clamp(p + d, 0, [max_x, max_y]): (xp, yp) in (v10, v11), (fxp, fyp) in (v4, v5) */
+    v_add_f32 v10, v4, v8
+    v_add_f32 v11, v5, v9
+    v_max_f32 v10, 0.0, v10
+    v_max_f32 v11, 0.0, v11
+    v_min_f32 v10, v26, v10
+    v_min_f32 v11, v27, v11
+    v_floor_f32 v28, v10
+    v_floor_f32 v29, v11
+    v_sub_f32 v4, v10, v28              /* fxp in [0, 1) */
+    v_sub_f32 v5, v11, v29              /* fyp in [0, 1) */
+    v_cvt_u32_f32 v10, v28              /* xp */
+    v_cvt_u32_f32 v11, v29              /* yp */
+
+    /* Guard C: Reject q_curr or q_prev landing inside minimap or center reticle */
+    v_cmp_gt_u32_e64 s[46:47], s54, v12 /* xc < hud_mm_x */
+    v_cmp_lt_u32_e64 s[48:49], s55, v13 /* yc > hud_mm_y */
+    s_and_b64 s[46:47], s[46:47], s[48:49]
+    v_cmp_gt_u32_e64 s[48:49], s54, v10 /* xp < hud_mm_x */
+    v_cmp_lt_u32_e64 s[50:51], s55, v11 /* yp > hud_mm_y */
+    s_and_b64 s[48:49], s[48:49], s[50:51]
+    s_or_b64 s[46:47], s[46:47], s[48:49]
+    s_mov_b32 s40, 48
+    v_sub_nc_u32 v26, v12, s62
+    v_sub_nc_u32 v27, v13, s63
+    v_cmp_gt_u32_e64 s[48:49], s40, v26
+    v_cmp_gt_u32_e64 s[50:51], s40, v27
+    s_and_b64 s[48:49], s[48:49], s[50:51]
+    s_or_b64 s[46:47], s[46:47], s[48:49]
+    v_sub_nc_u32 v26, v10, s62
+    v_sub_nc_u32 v27, v11, s63
+    v_cmp_gt_u32_e64 s[48:49], s40, v26
+    v_cmp_gt_u32_e64 s[50:51], s40, v27
+    s_and_b64 s[48:49], s[48:49], s[50:51]
+    s_or_b64 s[46:47], s[46:47], s[48:49]
+    s_andn2_b64 vcc, vcc, s[46:47]
+
+    /* Guard A (Velocity Consistency) + Dual Depth Disocclusion Guard at q_curr & q_prev */
+    v_cvt_f32_u32 v28, v12
+    v_cvt_f32_u32 v29, v13
+    v_mul_f32 v28, v28, v24             /* xc * (vel_w / out_w) */
+    v_mul_f32 v29, v29, v25             /* yc * (vel_h / out_h) */
+    v_cvt_u32_f32 v28, v28
+    v_cvt_u32_f32 v29, v29
+    image_load v[20:21], v[28:29], s[28:35] dmask:0x3 dim:SQ_RSRC_IMG_2D /* vel(q_curr) */
+    s_mov_b64 s[50:51], exec            /* default: prev depth consistent */
+    s_cmp_eq_u32 s42, 0
+    s_cbranch_scc1 .Lbidi_no_dep_ld
+    image_load v31, v[28:29], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D      /* depth(q_curr) */
+    v_cvt_f32_u32 v26, v10
+    v_cvt_f32_u32 v27, v11
+    v_mul_f32 v26, v26, v24             /* xp * (vel_w / out_w) */
+    v_mul_f32 v27, v27, v25             /* yp * (vel_h / out_h) */
+    v_cvt_u32_f32 v26, v26
+    v_cvt_u32_f32 v27, v27
+    image_load v23, v[26:27], s[20:27] dmask:0x1 dim:SQ_RSRC_IMG_2D      /* depth(q_prev) */
+    s_load_dwordx8 s[20:27], s[0:1], 0x40 /* restore T# out asynchronously */
+.Lbidi_no_dep_ld:
+    s_waitcnt vmcnt(0)
+
+    /* Guard A: |d(q_curr) - d(p)| <= max(3.0, 0.18 * |d(p)|) */
+    v_mul_f32 v20, v20, v6
+    v_mul_f32 v21, v21, v7
+    v_sub_f32 v20, v20, v8
+    v_sub_f32 v21, v21, v9
+    v_and_b32 v20, s44, v20
+    v_and_b32 v21, s44, v21
+    v_add_f32 v20, v20, v21             /* |d_q - d_p| */
+    v_and_b32 v26, s44, v8
+    v_and_b32 v27, s44, v9
+    v_add_f32 v26, v26, v27             /* |d_p| */
+    s_mov_b32 s40, 0x3e3851ec           /* 0.18 (tolerates perspective gradient on angled walls/roads) */
+    v_mul_f32 v27, s40, v26
+    s_mov_b32 s40, 0x40400000           /* 3.0 px floor */
+    v_max_f32 v27, s40, v27
+    v_cmp_ge_f32_e64 s[46:47], v27, v20
+    s_and_b64 vcc, vcc, s[46:47]
+
+    /* Depth Disocclusion Guard (reversed-Z):
+     * 1) depth(q_curr) vs depth(p) -> vcc (rejects curr disocclusion -> curr(p))
+     * 2) depth(q_prev) vs depth(p) -> s[50:51] (blocks blending foreground character from prev onto background!) */
+    s_cmp_eq_u32 s42, 0
+    s_cbranch_scc1 .Lbidi_no_dep_chk
+    v_max_f32 v28, v15, v31
+    v_min_f32 v29, v15, v31
+    s_mov_b32 s40, 0x3faccccd           /* 1.35 */
+    v_mul_f32 v29, s40, v29
+    s_mov_b32 s40, 0x3a03126f           /* 0.0005 */
+    v_add_f32 v29, s40, v29
+    v_cmp_ge_f32_e64 s[46:47], v29, v28
+    s_and_b64 vcc, vcc, s[46:47]
+    v_max_f32 v28, v15, v23
+    v_min_f32 v29, v15, v23
+    s_mov_b32 s40, 0x3faccccd           /* 1.35 */
+    v_mul_f32 v29, s40, v29
+    s_mov_b32 s40, 0x3a03126f           /* 0.0005 */
+    v_add_f32 v29, s40, v29
+    v_cmp_ge_f32_e64 s[50:51], v29, v28 /* s[50:51] = 1 only if prev(p+d) is same depth layer */
+.Lbidi_no_dep_chk:
+    s_cbranch_vccz .Lstore              /* early out: clean curr(p) if wave rejected */
+
+    /* Guard B: Destination static HUD check |curr(q_curr) - prev(q_curr)| >= thresh;
+     * also keeps c00 = curr(xc, yc) in v[24:26] for P2b bilinear below. */
+    image_load v[24:26], v[12:13], s[4:11]  dmask:0x7 dim:SQ_RSRC_IMG_2D /* c00 */
+    image_load v[27:29], v[12:13], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D /* prev(xc,yc) */
+    s_waitcnt vmcnt(0)
+    v_sub_f32 v20, v24, v27
+    v_sub_f32 v21, v25, v28
+    v_sub_f32 v22, v26, v29
+    v_and_b32 v20, s44, v20
+    v_and_b32 v21, s44, v21
+    v_and_b32 v22, s44, v22
+    v_add_f32 v20, v20, v21
+    v_add_f32 v20, v20, v22             /* diff_q */
+    v_mov_b32 v21, s45                  /* 0.006 global Guard B */
+    s_mov_b32 s40, 0x3ccccccd           /* 0.025 bottom subtitle/popup Guard B */
+    v_cmp_lt_u32_e64 s[48:49], s55, v13 /* yc > hud_mm_y */
+    v_cndmask_b32_e64 v21, v21, s40, s[48:49]
+    v_cmp_le_f32_e64 s[46:47], v21, v20
+    s_and_b64 vcc, vcc, s[46:47]
+    s_cbranch_vccz .Lstore
+
+    /* P2b: 4-tap bilinear of curr(q_curr) using c00 in v[24:26], (fxc, fyc) in (v14, v30) -> v[24:26] */
+    v_add_nc_u32 v6, 1, v12
+    v_min_u32 v6, s39, v6               /* xc1 */
+    v_mov_b32 v7, v13                   /* yc0 */
+    v_mov_b32 v8, v12                   /* xc0 */
+    v_add_nc_u32 v9, 1, v13
+    v_min_u32 v9, s52, v9               /* yc1 */
+    v_mov_b32 v12, v6                   /* xc1 */
+    v_mov_b32 v13, v9                   /* yc1 */
+    image_load v[27:29], v[6:7],   s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D /* c10 */
+    image_load v[20:22], v[8:9],   s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D /* c01 */
+    s_waitcnt vmcnt(0)
+
+    v_sub_f32 v27, v27, v24
+    v_sub_f32 v28, v28, v25
+    v_sub_f32 v29, v29, v26
+    v_fma_f32 v24, v14, v27, v24        /* top.r */
+    v_fma_f32 v25, v14, v28, v25        /* top.g */
+    v_fma_f32 v26, v14, v29, v26        /* top.b */
+
+    image_load v[27:29], v[12:13], s[4:11] dmask:0x7 dim:SQ_RSRC_IMG_2D /* c11 (L0 hit) */
+    s_waitcnt vmcnt(0)
+
+    v_sub_f32 v27, v27, v20
+    v_sub_f32 v28, v28, v21
+    v_sub_f32 v29, v29, v22
+    v_fma_f32 v20, v14, v27, v20        /* bot.r */
+    v_fma_f32 v21, v14, v28, v21        /* bot.g */
+    v_fma_f32 v22, v14, v29, v22        /* bot.b */
+
+    v_sub_f32 v20, v20, v24
+    v_sub_f32 v21, v21, v25
+    v_sub_f32 v22, v22, v26
+    v_fma_f32 v24, v30, v20, v24        /* curr_bi.r */
+    v_fma_f32 v25, v30, v21, v25        /* curr_bi.g */
+    v_fma_f32 v26, v30, v22, v26        /* curr_bi.b */
+
+    /* P2a: 4-tap bilinear of prev(q_prev) using (xp, yp) in (v10, v11), (fxp, fyp) in (v4, v5) -> v[20:22] */
+    v_add_nc_u32 v6, 1, v10
+    v_min_u32 v6, s39, v6               /* xp1 */
+    v_mov_b32 v7, v11                   /* yp0 */
+    v_mov_b32 v8, v10                   /* xp0 */
+    v_add_nc_u32 v9, 1, v11
+    v_min_u32 v9, s52, v9               /* yp1 */
+    v_mov_b32 v12, v6                   /* xp1 */
+    v_mov_b32 v13, v9                   /* yp1 */
+    image_load v[20:22], v[10:11], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D /* p00 */
+    image_load v[27:29], v[6:7],   s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D /* p10 */
+    s_waitcnt vmcnt(0)
+
+    v_sub_f32 v27, v27, v20
+    v_sub_f32 v28, v28, v21
+    v_sub_f32 v29, v29, v22
+    v_fma_f32 v20, v4, v27, v20         /* top.r */
+    v_fma_f32 v21, v4, v28, v21         /* top.g */
+    v_fma_f32 v22, v4, v29, v22         /* top.b */
+
+    image_load v[27:29], v[8:9],   s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D /* p01 (L0 hit) */
+    s_waitcnt vmcnt(0)
+    image_load v[6:8],   v[12:13], s[12:19] dmask:0x7 dim:SQ_RSRC_IMG_2D /* p11 (L0 hit) */
+    s_waitcnt vmcnt(0)
+
+    v_sub_f32 v6, v6, v27
+    v_sub_f32 v7, v7, v28
+    v_sub_f32 v8, v8, v29
+    v_fma_f32 v27, v4, v6, v27          /* bot.r */
+    v_fma_f32 v28, v4, v7, v28          /* bot.g */
+    v_fma_f32 v29, v4, v8, v29          /* bot.b */
+
+    v_sub_f32 v27, v27, v20
+    v_sub_f32 v28, v28, v21
+    v_sub_f32 v29, v29, v22
+    v_fma_f32 v20, v5, v27, v20         /* prev_bi.r */
+    v_fma_f32 v21, v5, v28, v21         /* prev_bi.g */
+    v_fma_f32 v22, v5, v29, v22         /* prev_bi.b */
+
+    /* Bidirectional color consistency (|prev_bi - curr_bi| <= 0.22):
+     * Guard A/B/C + Depth Disocclusion already rejected HUD & silhouette disocclusions
+     * (vcc == 0 -> crisp unwarped curr(p)). For geometrically valid pixels (vcc == 1):
+     *   - matching color (<= 0.22): 50/50 midpoint 0.5*(prev_bi + curr_bi)
+     *   - sharp texture / specular mismatch (> 0.22): clean curr_bi at t=0.5 (zero texture judder!) */
+    v_sub_f32 v28, v20, v24
+    v_sub_f32 v29, v21, v25
+    v_sub_f32 v30, v22, v26
+    v_and_b32 v28, s44, v28
+    v_and_b32 v29, s44, v29
+    v_and_b32 v30, s44, v30
+    v_add_f32 v28, v28, v29
+    v_add_f32 v28, v28, v30             /* |prev_bi - curr_bi| */
+    s_mov_b32 s40, 0x3e6147ae           /* 0.22 midpoint consistency */
+    v_cmp_ge_f32_e64 s[46:47], s40, v28
+    s_and_b64 s[46:47], s[46:47], s[50:51] /* also require prev(p+d) same depth layer (no character ghosting!) */
+
+    v_add_f32 v20, v20, v24
+    v_add_f32 v21, v21, v25
+    v_add_f32 v22, v22, v26
+    v_mul_f32 v20, 0.5, v20
+    v_mul_f32 v21, 0.5, v21
+    v_mul_f32 v22, 0.5, v22
+
+    v_cndmask_b32_e64 v24, v24, v20, s[46:47]
+    v_cndmask_b32_e64 v25, v25, v21, s[46:47]
+    v_cndmask_b32_e64 v26, v26, v22, s[46:47]
+
+    v_cndmask_b32 v16, v16, v24, vcc
+    v_cndmask_b32 v17, v17, v25, vcc
+    v_cndmask_b32 v18, v18, v26, vcc
+    s_branch .Lstore
+
+.Lbidi_static:
+    s_cmp_eq_u32 s42, 0
+    s_cbranch_scc1 .Lstore
+    s_load_dwordx8 s[20:27], s[0:1], 0x40 /* restore T# out when depth loaded */
 
 .Lstore:
     s_waitcnt lgkmcnt(0)

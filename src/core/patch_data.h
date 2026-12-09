@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "offsets.h"
 
 static inline void put32le(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v;
@@ -226,11 +227,9 @@ static const uint32_t POOL_RVAS[10] = {
  *   - 24-byte read-only symbol table in RELRO padding (0xa3eda00, untouched by crt0)
  *   - 111-byte wrapper cave in .text tail padding (0x8f69500)
  *   - 4-byte status in .bss (0xdc86600): 0 = pending, 1 = 120 Hz active, 2 = 60 Hz fallback */
-#define FORCE120_CAVE_RVA   0x8f6a900u /* preferred .text tail cave (clear of CheatRunner + VT caves) */
-#define FORCE120_CAVE_START 0x8f6a900u /* fallback scan range inside .text tail     */
+/* FORCE120_CAVE_RVA, FORCE120_SYM_RVA, FORCE120_STATUS_RVA are centralized in offsets.h. */
+#define FORCE120_CAVE_START 0x8f6b500u /* fallback scan range inside .text tail     */
 #define FORCE120_CAVE_END   0x8f6c000u
-#define FORCE120_SYM_RVA    0xa3eda00u
-#define FORCE120_STATUS_RVA 0xdc86600u
 #define FORCE120_GOT_RVA    0xa3eaa00u /* known sceVideoOutOpen GOT slot (01.002.001) */
 #define FORCE120_GOT_START  0x9ecc000u /* fallback scan range (.data.rel.ro / GOT)    */
 #define FORCE120_GOT_END    0xa3ed000u
@@ -294,6 +293,7 @@ static const uint8_t __attribute__((unused)) FORCE120_CAVE[111] = {
 #define VO_SUBMIT_FLIP_GOT_RVA  0xa3eaa70u
 #define VO_GET_FLIP_STATUS_GOT_RVA 0xa3eaa78u
 #define VO_SET_FLIP_RATE_GOT_RVA 0xa3eaab8u
+#define AGC_SUBMIT_DCB_GOT_RVA  0xa3eb480u /* libSceAgcDriver sceAgcDriverSubmitDcb GOT slot */
 #define AGC_COMPUTE_GOT_RVA     0xa3eb488u /* libSceAgcDriver async compute submit GOT slot */
 #define TAA2U_EXEC_VTABLE_RVA   0x0a34c548u
 #define PSSR_EXEC_VTABLE_RVA    0x0a34c4a8u

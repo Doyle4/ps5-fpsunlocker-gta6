@@ -20,8 +20,9 @@ low_shadows=1
 low_reflections=1
 low_volumetric=1
 fg=1
+fg_mode=1
 ```
-* **Best FrameGen experience on base PS5 (120 Hz VRR):** locks a rock-solid **`40.00 FPS`** base (`25.0 ms`) at **`1920×1080` → `TAA2U` 4K** and doubles output to **`80 FPS`**. Shorter motion vectors than 30 FPS give noticeably less ghosting, cleaner textures, and lower input latency.
+* **Best FrameGen experience on base PS5 (120 Hz VRR):** locks a rock-solid **`40.00 FPS`** base (`25.0 ms`) at **`1920×1080` → `TAA2U` 4K** and doubles output to **`80 FPS`**. Uses **Smooth (`fg_mode=1`, default)** for the cleanest image with reduced ghosting; switch to **Low-Latency (`fg_mode=0`)** live in the Web UI if you prefer 0 ms holdback + DualSense ATW. *(Enable `fg=1` before launching GTAVI to reserve the 32 MB buffer.)*
 * Light visual cuts (`low_shadows=1`, `low_reflections=1`, `low_volumetric=1`, `lod_scale=80`) keep GPU headroom free so dense city scenes don't drop below 40 FPS or starve the FG shader.
 
 ### 2. Smooth 60 FPS via Frame Generation (`30 → 60 FPS`, 60 Hz TVs)
@@ -36,9 +37,9 @@ low_shadows=1
 low_reflections=1
 low_volumetric=1
 fg=1
+fg_mode=1
 ```
-* **For 60 Hz displays without 120 Hz/VRR:** locks **`30 FPS`** base (`33.3 ms`) at **`1920×1080` → `TAA2U` 4K** and doubles to **`60 FPS`** (`fg=1`).
-* *Note:* Because 30 FPS base frames have longer motion vectors than 40 FPS, expect more visible ghosting or texture tearing during fast camera pans compared to `40 → 80` above. If you have a 120 Hz VRR display, prefer preset #1 (`40 → 80`).
+* **For 60 Hz displays without 120 Hz/VRR:** locks **`30 FPS`** base (`33.3 ms`) at **`1920×1080` → `TAA2U` 4K** and doubles to **`60 FPS`** using **Smooth (`fg_mode=1`, bidirectional `N-1 ↔ N`)** for the cleanest image and minimal ghosting. *(You can also switch to `fg_mode=0` live in the Web UI, though Low-Latency shows more ghosting at 30 FPS due to longer 33 ms motion vectors.)*
 
 ### 3. Locked 40 FPS on 120 Hz Displays *(Recommended — Native, No FG)*
 ```ini
@@ -74,8 +75,9 @@ refresh_hz=auto
 output_res=0
 motion_blur=0
 fg=1
+fg_mode=1
 ```
-* Locks a rock-solid **`40.00 FPS`** base at **`2304×1296` → PSSR 4K** and doubles output to **`80 FPS`** natively on the GPU (`fg=1`) — cleanest FrameGen quality and lowest latency. On **60 Hz TVs**, set `fps=30` (`30 → 60`, though expect more edge artifacts than `40 → 80`).
+* Locks a rock-solid **`40.00 FPS`** base at **`2304×1296` → PSSR 4K** and doubles output to **`80 FPS`** natively on the GPU (`fg=1`, enable before launching GTAVI). Uses **Smooth (`fg_mode=1`, default)** for the cleanest image; switch live to **Low-Latency (`fg_mode=0`)** for 0 ms holdback + DualSense ATW. On **60 Hz TVs**, set `fps=30` and `fg_mode=1` (`30 → 60` Smooth).
 
 ### 2. Locked 40 FPS on 120 Hz Displays *(Recommended — Native, No FG)*
 ```ini
@@ -157,7 +159,10 @@ FPS varies heavily by location (indoors / beach vs dense city driving). Typical 
 
 All tweaks below can be combined with any preset above (load the payload **before** starting GTAVI; see **[SETUP.md](SETUP.md)** for full details):
 
-* **`atw=1`** *(Live, default ON)* — enables DualSense right-stick Asynchronous Timewarp (ATW) camera prediction on generated frames (`-8` to `12.5 ms` camera turn latency). Can be toggled live in the Web UI (**Performance** tab) without restarting the game.
+* **`fg=1`** *(Enable before launch)* — enables native PS5 Frame Generation (must be enabled before launching GTAVI so ViceTuner can reserve 32 MB from the Main Pool and register the 3rd swapchain buffer at boot; once launched with `fg=1`, pausing/resuming FG works live).
+* **`fg_mode=1` / `0`** *(Live, default `1` = Smooth)* — selects the Frame Generation engine live in Web UI (**Performance -> Frame Generation**): `1` = **Smooth** (default: bidirectional `N-1 ↔ N`, cleanest image and minimal ghosting for `30 → 60` and `40 → 80`); `0` = **Low-Latency** (forward `N+0.5` + DualSense ATW, 0 ms holdback, lowest input lag for `40 → 80`).
+* **`L1 + R1 + D-Pad Down` (DualSense Shortcut)** *(Live)* — instantly toggles **Minigame Mode (30 FPS)** on/off with a PS5 notification (useful for per-frame `.ysc` minigames like safe cracking or hotwiring without opening Web UI). Works in FG, VRR LFC, and native modes.
+* **`atw=1`** *(Live, default ON)* — enables DualSense right-stick Asynchronous Timewarp (ATW) camera prediction on generated frames (`-8` to `12.5 ms` camera turn latency). Can be toggled live in the Web UI (**Performance -> Frame Generation**) without restarting the game.
 * **`no_lens_dist=1`** *(Live, default OFF)* — disables subtle edge lens distortion ("fish-eye" warp), especially helpful when paired with higher Camera FOV values. Saved in `/data/vicetuner/config.txt` alongside all live Visuals sliders (`sl_saturation`, `sl_exposure`, `sl_color_temp`, `sl_bloom`).
 * **`motion_blur=0`** *(PS5 & PS5 Pro)* — disables motion blur for a noticeably sharper image in motion at `res_pct=50`–`55` + small GPU savings (recommended with `fg=1`).
 * **`pro_taa2u=1`** *(PS5 Pro)* — uses standard TAA2U upscaling instead of PSSR on PS5 Pro (can improve GPU FPS or reduce shimmering on trees/foliage).

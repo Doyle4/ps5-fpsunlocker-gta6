@@ -13,6 +13,8 @@
 #define FG_ENTRY_GET_FLIP_STATUS 0x28u
 #define FG_ENTRY_PAD_READ_STATE  0x30u
 #define FG_ENTRY_PAD_READ        0x38u
+#define FG_ENTRY_SUBMIT_DCB      0x40u
+#define FG_ENTRY_DCB_SET_FLIP    0x48u
 
 /* FG_RT_BASE_MAGIC is embedded as a 64-bit immediate (movabsq) in fg_runtime.c
  * and lfc_runtime.c and patched by the host to eboot.bin's 64-bit map base
@@ -33,14 +35,15 @@
 #define FG_SCHED_OFF           0x0200ull   /* fg_pace_ctl hardware flip-timing state */
 #define FG_DESC0_OFF           0x0500ull   /* 256-byte descriptor table slot 0 */
 #define FG_DESC1_OFF           0x0600ull   /* 256-byte descriptor table slot 1 */
-#define FG_SHADER_OFF          0x0800ull   /* 256-byte aligned gfx1013 compute ISA */
-#define FG_CB0_OFF             0x1000ull   /* 4 KB PM4 command buffer slot 0 */
-#define FG_CB1_OFF             0x2000ull   /* 4 KB PM4 command buffer slot 1 */
+#define FG_SHADER_OFF          0x0800ull   /* 256-byte aligned gfx1013 compute ISA (up to 6 KB) */
+#define FG_CB0_OFF             0x2000ull   /* 4 KB PM4 command buffer slot 0 */
+#define FG_CB1_OFF             0x3000ull   /* 4 KB PM4 command buffer slot 1 */
 
 struct fg_rt_ctrl {
     uint32_t fg_paused;        /* +0x00: 0 = active, 1 = paused live (no restart) */
     uint32_t atw_disabled;     /* +0x04: 0 = ATW active (default), 1 = ATW off live */
-    uint32_t reserved[2];      /* +0x08..+0x0f */
+    uint32_t fg_mode;          /* +0x08: 0 = Low-Latency (N+0.5), 1 = Smooth (N-1<->N) */
+    uint32_t reserved;         /* +0x0c */
 };
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16, "fg_rt_ctrl must be 16 bytes");
 
@@ -76,13 +79,15 @@ struct fg_rt_syms {
     uint32_t inv_out_h_bits;   /* +0x8c: IEEE-754 bits of 1.0f / out_h */
     uint32_t half_out_w_bits;  /* +0x90: IEEE-754 bits of 0.5f * out_w */
     uint32_t half_out_h_bits;  /* +0x94: IEEE-754 bits of 0.5f * out_h */
-    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 2048) */
+    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 4096) */
     uint32_t tsc_khz;          /* +0x9c: CPU TSC frequency in kHz (for submit_tsc wait) */
-    uint8_t  shader_code[2048];/* +0xa0..+0x89f: PS5 Oberon gfx1013 ISA binary */
-    uint64_t fn_pad_read_state;/* +0x8a0: libScePad scePadReadState (for ATW) */
-    uint64_t fn_get_out_vrr;   /* +0x8a8: libSceVideoOut sceVideoOutGetOutputStatusWithVrr */
+    uint8_t  shader_code[4096];/* +0xa0..+0x109f: PS5 Oberon gfx1013 ISA binary */
+    uint64_t fn_pad_read_state;/* +0x10a0: libScePad scePadReadState (for ATW) */
+    uint64_t fn_get_out_vrr;   /* +0x10a8: libSceVideoOut sceVideoOutGetOutputStatusWithVrr */
+    uint64_t fn_submit_dcb;    /* +0x10b0: libSceAgcDriver sceAgcDriverSubmitDcb */
+    uint64_t fn_dcb_set_flip;  /* +0x10b8: libSceAgc sceAgcDcbSetFlip */
 };
-_Static_assert(sizeof(struct fg_rt_syms) == 2224, "fg_rt_syms must be 2224 bytes");
+_Static_assert(sizeof(struct fg_rt_syms) == 4288, "fg_rt_syms must be 4288 bytes");
 
 /* Writable live telemetry & cross-thread state stored in eboot .bss (0xdc86900,
  * 256 bytes). Safe to be zero-initialized by crt0 on boot. */

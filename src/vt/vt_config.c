@@ -2,10 +2,13 @@
 #include "vt_config.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 void vt_config_defaults(struct vt_config *cfg) {
     memset(cfg, 0, sizeof(*cfg));
@@ -26,6 +29,7 @@ void vt_config_defaults(struct vt_config *cfg) {
     cfg->close_fix       = 1u;
     cfg->weather_fix     = 0u;
     cfg->fg              = 0u;
+    cfg->fg_mode         = 1u; /* default: Smooth bidirectional N-1 <-> N */
     cfg->atw             = 1u;
     cfg->lfc             = 0u;
     cfg->web_port        = VT_DEFAULT_PORT;
@@ -88,6 +92,7 @@ void vt_config_clamp(struct vt_config *cfg) {
         cfg->fg  = 0u;
         cfg->lfc = 1u;
     }
+    cfg->fg_mode = cfg->fg_mode ? 1u : 0u;
     cfg->atw = cfg->atw ? 1u : 0u;
     cfg->lfc = cfg->lfc ? 1u : 0u;
 
@@ -116,56 +121,102 @@ static char *trim_ws(char *s) {
     return s;
 }
 
-int vt_config_set_kv(struct vt_config *cfg, const char *key, const char *val) {
-    if (!cfg || !key || !val) return -1;
-    unsigned long v = strtoul(val, NULL, 10);
+static int parse_u32_strict(const char *val, uint32_t *out) {
+    char *end = NULL;
+    unsigned long v;
+    if (!val || !*val || val[0] == '-') return 0;
+    errno = 0;
+    v = strtoul(val, &end, 10);
+    if (errno != 0 || end == val || *end != '\0' || v > (unsigned long)UINT32_MAX)
+        return 0;
+    *out = (uint32_t)v;
+    return 1;
+}
 
-    if      (strcmp(key, "fps") == 0)             cfg->fps = (uint32_t)v;
-    else if (strcmp(key, "res_pct") == 0)         cfg->res_pct = (uint32_t)v;
-    else if (strcmp(key, "refresh_hz") == 0) {
-        if (val[0] == 'a' || val[0] == 'A') cfg->refresh_hz = 0u;
-        else cfg->refresh_hz = (uint32_t)v;
+static int parse_f32_strict(const char *val, float *out) {
+    char *end = NULL;
+    float v;
+    uint32_t bits = 0u;
+    if (!val || !*val) return 0;
+    errno = 0;
+    v = strtof(val, &end);
+    memcpy(&bits, &v, sizeof(bits));
+    if (errno != 0 || end == val || *end != '\0' || (bits & 0x7f800000u) == 0x7f800000u)
+        return 0;
+    *out = v;
+    return 1;
+}
+
+int vt_config_set_kv(struct vt_config *cfg, const char *key, const char *val) {
+    uint32_t v = 0u;
+    float fv = 0.0f;
+    if (!cfg || !key || !val || !*val) return -1;
+
+    if (strcmp(key, "refresh_hz") == 0) {
+        if (val[0] == 'a' || val[0] == 'A') {
+            cfg->refresh_hz = 0u;
+            vt_config_clamp(cfg);
+            return 0;
+        }
+        if (!parse_u32_strict(val, &v)) return -1;
+        cfg->refresh_hz = v;
+        vt_config_clamp(cfg);
+        return 0;
     }
-    else if (strcmp(key, "output_res") == 0)      cfg->output_res = (uint32_t)v;
-    else if (strcmp(key, "pro_highres") == 0)     cfg->pro_highres = (uint32_t)v;
-    else if (strcmp(key, "base_highres") == 0)    cfg->base_highres = (uint32_t)v;
-    else if (strcmp(key, "pro_rt_half") == 0)     cfg->pro_rt_half = (uint32_t)v;
-    else if (strcmp(key, "pro_taa2u") == 0)       cfg->pro_taa2u = (uint32_t)v;
-    else if (strcmp(key, "low_shadows") == 0)     cfg->low_shadows = (uint32_t)v;
-    else if (strcmp(key, "low_reflections") == 0) cfg->low_reflections = (uint32_t)v;
-    else if (strcmp(key, "low_volumetric") == 0)  cfg->low_volumetric = (uint32_t)v;
-    else if (strcmp(key, "lod_scale") == 0)       cfg->lod_scale = (uint32_t)v;
-    else if (strcmp(key, "low_bvh") == 0)         cfg->low_bvh = (uint32_t)v;
-    else if (strcmp(key, "motion_blur") == 0)     cfg->motion_blur = (uint32_t)v;
-    else if (strcmp(key, "close_fix") == 0)       cfg->close_fix = (uint32_t)v;
-    else if (strcmp(key, "weather_fix") == 0)     cfg->weather_fix = (uint32_t)v;
-    else if (strcmp(key, "fg") == 0 || strcmp(key, "fg_probe") == 0) cfg->fg = (uint32_t)v;
-    else if (strcmp(key, "atw") == 0)             cfg->atw = (uint32_t)v;
-    else if (strcmp(key, "lfc") == 0)             cfg->lfc = (uint32_t)v;
-    else if (strcmp(key, "fg_mode") == 0)         { /* legacy key */ }
-    else if (strcmp(key, "daemon") == 0)          { /* legacy key, always resident */ }
-    else if (strcmp(key, "web_port") == 0)        cfg->web_port = (uint32_t)v;
-    else if (strcmp(key, "preset") == 0)          cfg->preset = (uint32_t)v;
-    else if (strcmp(key, "auto_fps") == 0)        cfg->auto_fps = (uint32_t)v;
-    else if (strcmp(key, "drs") == 0)             cfg->drs = (uint32_t)v;
-    else if (strcmp(key, "lod_lock") == 0)        cfg->lod_lock = (uint32_t)v;
-    else if (strcmp(key, "sky_fix") == 0)         cfg->sky_fix = (uint32_t)v;
-    else if (strcmp(key, "quality_lock") == 0)    cfg->quality_lock = (uint32_t)v;
-    else if (strcmp(key, "no_vignette") == 0)     cfg->no_vignette = (uint32_t)v;
-    else if (strcmp(key, "no_grain") == 0)        cfg->no_grain = (uint32_t)v;
-    else if (strcmp(key, "no_ca") == 0)           cfg->no_ca = (uint32_t)v;
-    else if (strcmp(key, "no_lens_dist") == 0)    cfg->no_lens_dist = (uint32_t)v;
-    else if (strcmp(key, "sliders_custom") == 0)  cfg->sliders_custom = (uint32_t)v ? 1u : 0u;
-    else if (strcmp(key, "sl_saturation") == 0)   { cfg->sl_saturation  = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_contrast") == 0)     { cfg->sl_contrast    = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_exposure") == 0)     { cfg->sl_exposure    = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_bloom") == 0)        { cfg->sl_bloom       = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_neon_boost") == 0)   { cfg->sl_neon_boost  = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_black_level") == 0)  { cfg->sl_black_level = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_hdr_white") == 0)    { cfg->sl_hdr_white   = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_color_temp") == 0)   { cfg->sl_color_temp  = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_shadow_dist") == 0)  { cfg->sl_shadow_dist = (float)atof(val); cfg->sliders_custom = 1u; }
-    else if (strcmp(key, "sl_lod_mult") == 0)     { cfg->sl_lod_mult    = (float)atof(val); cfg->sliders_custom = 1u; }
+    if (strcmp(key, "daemon") == 0)
+        return 0; /* legacy no-op keys */
+
+    if (strncmp(key, "sl_", 3) == 0) {
+        if (!parse_f32_strict(val, &fv)) return -1;
+        if      (strcmp(key, "sl_saturation") == 0)  cfg->sl_saturation  = fv;
+        else if (strcmp(key, "sl_contrast") == 0)    cfg->sl_contrast    = fv;
+        else if (strcmp(key, "sl_exposure") == 0)    cfg->sl_exposure    = fv;
+        else if (strcmp(key, "sl_bloom") == 0)       cfg->sl_bloom       = fv;
+        else if (strcmp(key, "sl_neon_boost") == 0)  cfg->sl_neon_boost  = fv;
+        else if (strcmp(key, "sl_black_level") == 0) cfg->sl_black_level = fv;
+        else if (strcmp(key, "sl_hdr_white") == 0)   cfg->sl_hdr_white   = fv;
+        else if (strcmp(key, "sl_color_temp") == 0)  cfg->sl_color_temp  = fv;
+        else if (strcmp(key, "sl_shadow_dist") == 0) cfg->sl_shadow_dist = fv;
+        else if (strcmp(key, "sl_lod_mult") == 0)    cfg->sl_lod_mult    = fv;
+        else return -1;
+        cfg->sliders_custom = 1u;
+        vt_config_clamp(cfg);
+        return 0;
+    }
+
+    if (!parse_u32_strict(val, &v)) return -1;
+
+    if      (strcmp(key, "fps") == 0)             cfg->fps = v;
+    else if (strcmp(key, "res_pct") == 0)         cfg->res_pct = v;
+    else if (strcmp(key, "output_res") == 0)      cfg->output_res = v;
+    else if (strcmp(key, "pro_highres") == 0)     cfg->pro_highres = v;
+    else if (strcmp(key, "base_highres") == 0)    cfg->base_highres = v;
+    else if (strcmp(key, "pro_rt_half") == 0)     cfg->pro_rt_half = v;
+    else if (strcmp(key, "pro_taa2u") == 0)       cfg->pro_taa2u = v;
+    else if (strcmp(key, "low_shadows") == 0)     cfg->low_shadows = v;
+    else if (strcmp(key, "low_reflections") == 0) cfg->low_reflections = v;
+    else if (strcmp(key, "low_volumetric") == 0)  cfg->low_volumetric = v;
+    else if (strcmp(key, "lod_scale") == 0)       cfg->lod_scale = v;
+    else if (strcmp(key, "low_bvh") == 0)         cfg->low_bvh = v;
+    else if (strcmp(key, "motion_blur") == 0)     cfg->motion_blur = v;
+    else if (strcmp(key, "close_fix") == 0)       cfg->close_fix = v;
+    else if (strcmp(key, "weather_fix") == 0)     cfg->weather_fix = v;
+    else if (strcmp(key, "fg") == 0 || strcmp(key, "fg_probe") == 0) cfg->fg = v;
+    else if (strcmp(key, "fg_mode") == 0)         cfg->fg_mode = v;
+    else if (strcmp(key, "atw") == 0)             cfg->atw = v;
+    else if (strcmp(key, "lfc") == 0)             cfg->lfc = v;
+    else if (strcmp(key, "web_port") == 0)        cfg->web_port = v;
+    else if (strcmp(key, "preset") == 0)          cfg->preset = v;
+    else if (strcmp(key, "auto_fps") == 0)        cfg->auto_fps = v;
+    else if (strcmp(key, "drs") == 0)             cfg->drs = v;
+    else if (strcmp(key, "lod_lock") == 0)        cfg->lod_lock = v;
+    else if (strcmp(key, "sky_fix") == 0)         cfg->sky_fix = v;
+    else if (strcmp(key, "quality_lock") == 0)    cfg->quality_lock = v;
+    else if (strcmp(key, "no_vignette") == 0)     cfg->no_vignette = v;
+    else if (strcmp(key, "no_grain") == 0)        cfg->no_grain = v;
+    else if (strcmp(key, "no_ca") == 0)           cfg->no_ca = v;
+    else if (strcmp(key, "no_lens_dist") == 0)    cfg->no_lens_dist = v;
+    else if (strcmp(key, "sliders_custom") == 0)  cfg->sliders_custom = v ? 1u : 0u;
     else return -1;
 
     vt_config_clamp(cfg);
@@ -178,6 +229,8 @@ int vt_config_load(struct vt_config *cfg, const char *path) {
     if (!f) return -1;
 
     char line[256];
+    int saw_lfc = 0;
+    uint32_t explicit_lfc = 0u;
     while (fgets(line, sizeof(line), f)) {
         char *hash = strchr(line, '#');
         if (hash) *hash = '\0';
@@ -186,16 +239,31 @@ int vt_config_load(struct vt_config *cfg, const char *path) {
         *eq = '\0';
         char *k = trim_ws(line);
         char *v = trim_ws(eq + 1);
-        if (*k && *v) vt_config_set_kv(cfg, k, v);
+        if (*k && *v) {
+            if (strcmp(k, "lfc") == 0) {
+                uint32_t lv = 0u;
+                if (parse_u32_strict(v, &lv)) {
+                    saw_lfc = 1;
+                    explicit_lfc = lv ? 1u : 0u;
+                }
+            }
+            vt_config_set_kv(cfg, k, v);
+        }
     }
     fclose(f);
+    if (saw_lfc)
+        cfg->lfc = explicit_lfc; /* explicit lfc= takes priority over legacy fg=2 */
     vt_config_clamp(cfg);
     return 0;
 }
 
 int vt_config_save(const struct vt_config *cfg, const char *path) {
+    char tmp_path[256];
+    if (!cfg || !path) return -1;
     mkdir(VT_DATA_DIR, 0777);
-    FILE *f = fopen(path, "w");
+    if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= (int)sizeof(tmp_path))
+        return -1;
+    FILE *f = fopen(tmp_path, "w");
     if (!f) return -1;
 
     const char *hz_s = (cfg->refresh_hz == 0u) ? "auto" :
@@ -218,6 +286,7 @@ int vt_config_save(const struct vt_config *cfg, const char *path) {
         "close_fix=%u\n"
         "weather_fix=%u\n"
         "fg=%u\n"
+        "fg_mode=%u\n"
         "atw=%u\n"
         "lfc=%u\n"
         "web_port=%u\n"
@@ -235,7 +304,7 @@ int vt_config_save(const struct vt_config *cfg, const char *path) {
         cfg->motion_blur, cfg->pro_highres, cfg->pro_rt_half, cfg->pro_taa2u,
         cfg->low_shadows, cfg->low_reflections, cfg->low_volumetric,
         cfg->lod_scale, cfg->low_bvh, cfg->base_highres,
-        cfg->close_fix, cfg->weather_fix, cfg->fg, cfg->atw, cfg->lfc,
+        cfg->close_fix, cfg->weather_fix, cfg->fg, cfg->fg_mode, cfg->atw, cfg->lfc,
         cfg->web_port, cfg->preset, cfg->auto_fps, cfg->drs,
         cfg->lod_lock, cfg->sky_fix, cfg->quality_lock,
         cfg->no_vignette, cfg->no_grain, cfg->no_ca, cfg->no_lens_dist);
@@ -257,7 +326,15 @@ int vt_config_save(const struct vt_config *cfg, const char *path) {
             (double)cfg->sl_lod_mult);
     }
 
-    fclose(f);
+    int err = ferror(f) || fflush(f) != 0;
+    if (!err)
+        fsync(fileno(f));
+    if (fclose(f) != 0)
+        err = 1;
+    if (err || rename(tmp_path, path) != 0) {
+        unlink(tmp_path);
+        return -1;
+    }
     return 0;
 }
 
@@ -267,7 +344,7 @@ int vt_config_to_json(const struct vt_config *cfg, char *buf, size_t cap) {
         "\"pro_highres\":%u,\"base_highres\":%u,\"pro_rt_half\":%u,\"pro_taa2u\":%u,"
         "\"low_shadows\":%u,\"low_reflections\":%u,\"low_volumetric\":%u,"
         "\"lod_scale\":%u,\"low_bvh\":%u,\"motion_blur\":%u,\"close_fix\":%u,"
-        "\"weather_fix\":%u,\"fg\":%u,\"atw\":%u,\"lfc\":%u,"
+        "\"weather_fix\":%u,\"fg\":%u,\"fg_mode\":%u,\"atw\":%u,\"lfc\":%u,"
         "\"web_port\":%u,\"preset\":%u,\"auto_fps\":%u,\"drs\":%u,"
         "\"lod_lock\":%u,\"sky_fix\":%u,\"quality_lock\":%u,"
         "\"no_vignette\":%u,\"no_grain\":%u,\"no_ca\":%u}",
@@ -275,7 +352,7 @@ int vt_config_to_json(const struct vt_config *cfg, char *buf, size_t cap) {
         cfg->pro_highres, cfg->base_highres, cfg->pro_rt_half, cfg->pro_taa2u,
         cfg->low_shadows, cfg->low_reflections, cfg->low_volumetric,
         cfg->lod_scale, cfg->low_bvh, cfg->motion_blur, cfg->close_fix,
-        cfg->weather_fix, cfg->fg, cfg->atw, cfg->lfc,
+        cfg->weather_fix, cfg->fg, cfg->fg_mode, cfg->atw, cfg->lfc,
         cfg->web_port, cfg->preset, cfg->auto_fps, cfg->drs,
         cfg->lod_lock, cfg->sky_fix, cfg->quality_lock,
         cfg->no_vignette, cfg->no_grain, cfg->no_ca);

@@ -1,5 +1,6 @@
 /* heap_patch.c -- Main pool, Pro/Base high-res heap expansion & 181-cycle weather fix. */
 #include "heap_patch.h"
+#include "offsets.h"
 #include "patch_data.h"
 #include "proc_io.h"
 
@@ -23,13 +24,22 @@ int verify_main_pool(uint32_t pid, uint64_t base, const char *tag) {
 }
 
 int write_main_pool(uint32_t pid, uint64_t base, uint64_t pool_new, const char *tag) {
+    uint8_t orig[10][8];
     uint8_t q[8], cur[8];
-    unsigned i;
+    unsigned i, j;
+    for (i = 0; i < 10; i++) {
+        if (proc_read(pid, base + POOL_RVAS[i], orig[i], 8)) {
+            logmsg("WARN", "%s: main pool pre-read %u failed", tag, i);
+            return 0;
+        }
+    }
     memcpy(q, &pool_new, 8);
     for (i = 0; i < 10; i++) {
         if (proc_write(pid, base + POOL_RVAS[i], q, 8) ||
             proc_read(pid, base + POOL_RVAS[i], cur, 8) || memcmp(cur, q, 8)) {
-            logmsg("WARN", "%s: main pool write %u failed", tag, i);
+            logmsg("WARN", "%s: main pool write %u failed (rolling back %u slot(s))", tag, i, i);
+            for (j = 0; j < i; j++)
+                proc_write(pid, base + POOL_RVAS[j], orig[j], 8);
             return 0;
         }
     }
@@ -96,34 +106,59 @@ int apply_highres_heap(uint32_t pid, uint64_t base, uint32_t heap_pages, uint32_
     extra = (uint64_t)(heap_pages - HEAP_PAGES_STOCK) * 0x10000u + (relocate ? HEAP2_ADD : 0u) +
             (fg_enabled ? 0x02000000ull : 0ull);
     pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
-    /* Order keeps every partial failure safe: shrink pool first, grow heaps last. */
+    /* Order keeps every partial failure safe; roll back all prior writes on error. */
     if (!write_main_pool(pid, base, pool_new, "pro_highres"))
         return 0; /* heap left stock: the game still boots at stock size */
     if (relocate) {
         static const uint32_t lea_rva[2] = { LEA1_RVA, LEA2_RVA };
+        static const uint8_t lea_orig[2][4] = {
+            { 0xcb,0x23,0x5c,0x0a },
+            { 0x66,0x0e,0xea,0x05 }
+        };
         uint64_t h2 = HEAP2_STOCK + HEAP2_ADD;
+        uint64_t h2_stock = HEAP2_STOCK;
         for (i = 0; i < 2; i++) {
             put32le(imm, (uint32_t)((int32_t)NEW_ARRAY_RVA - (int32_t)(lea_rva[i] + 7u)));
             if (proc_write(pid, base + lea_rva[i] + 3u, imm, 4) ||
                 proc_read(pid, base + lea_rva[i] + 3u, cur, 4) || memcmp(cur, imm, 4)) {
-                logmsg("WARN", "page array lea %u write failed", i);
+                unsigned j;
+                logmsg("WARN", "page array lea %u write failed (rolling back)", i);
+                for (j = 0; j < i; j++)
+                    proc_write(pid, base + lea_rva[j] + 3u, lea_orig[j], 4);
+                write_main_pool(pid, base, POOL_STOCK, "pro_highres_rb");
                 return 0;
             }
         }
         memcpy(q, &h2, 8);
         if (proc_write(pid, base + HEAP2_RVA, q, 8) ||
             proc_read(pid, base + HEAP2_RVA, cur, 8) || memcmp(cur, q, 8)) {
-            logmsg("WARN", "heap 2 write failed");
+            logmsg("WARN", "heap 2 write failed (rolling back)");
+            proc_write(pid, base + lea_rva[0] + 3u, lea_orig[0], 4);
+            proc_write(pid, base + lea_rva[1] + 3u, lea_orig[1], 4);
+            write_main_pool(pid, base, POOL_STOCK, "pro_highres_rb");
             return 0;
         }
         logmsg("OK", "page array moved, heap 2 %llu -> %llu MB",
                (unsigned long long)(HEAP2_STOCK >> 20), (unsigned long long)(h2 >> 20));
-    }
-    put32le(imm, heap_pages);
-    if (proc_write(pid, base + HEAP_PAGES_RVA, imm, 4) ||
-        proc_read(pid, base + HEAP_PAGES_RVA, cur, 4) || memcmp(cur, imm, 4)) {
-        logmsg("WARN", "heap size write failed");
-        return 0;
+        put32le(imm, heap_pages);
+        if (proc_write(pid, base + HEAP_PAGES_RVA, imm, 4) ||
+            proc_read(pid, base + HEAP_PAGES_RVA, cur, 4) || memcmp(cur, imm, 4)) {
+            logmsg("WARN", "heap size write failed (rolling back)");
+            memcpy(q, &h2_stock, 8);
+            proc_write(pid, base + HEAP2_RVA, q, 8);
+            proc_write(pid, base + lea_rva[0] + 3u, lea_orig[0], 4);
+            proc_write(pid, base + lea_rva[1] + 3u, lea_orig[1], 4);
+            write_main_pool(pid, base, POOL_STOCK, "pro_highres_rb");
+            return 0;
+        }
+    } else {
+        put32le(imm, heap_pages);
+        if (proc_write(pid, base + HEAP_PAGES_RVA, imm, 4) ||
+            proc_read(pid, base + HEAP_PAGES_RVA, cur, 4) || memcmp(cur, imm, 4)) {
+            logmsg("WARN", "heap size write failed (rolling back)");
+            write_main_pool(pid, base, POOL_STOCK, "pro_highres_rb");
+            return 0;
+        }
     }
     logmsg("OK", "render heap %u -> %u MB, main pool %llu -> %llu MB",
            HEAP_PAGES_STOCK / 16u, heap_pages / 16u,
@@ -171,20 +206,25 @@ int apply_base_highres_heap(uint32_t pid, uint64_t base, uint32_t base_highres,
     extra = (uint64_t)(target_pages - BASE_HEAP_PAGES_STOCK) * 0x10000u + heap2_add +
             (fg_enabled ? 0x02000000ull : 0ull);
     pool_new = POOL_STOCK - ((extra + 0x1fffffu) & ~(uint64_t)0x1fffffu);
-    /* Shrink pool first, grow heaps last so any partial failure stays safe. */
+    /* Shrink pool first, grow heaps last; roll back all prior writes on error. */
     if (!write_main_pool(pid, base, pool_new, "base_highres"))
         return 0;
     h2 = BASE_HEAP2_STOCK + heap2_add;
     memcpy(q, &h2, 8);
     if (proc_write(pid, base + BASE_HEAP2_RVA, q, 8) ||
         proc_read(pid, base + BASE_HEAP2_RVA, cur, 8) || memcmp(cur, q, 8)) {
-        logmsg("WARN", "base_highres: base heap 2 write failed");
+        logmsg("WARN", "base_highres: base heap 2 write failed (rolling back)");
+        write_main_pool(pid, base, POOL_STOCK, "base_highres_rb");
         return 0;
     }
     put32le(imm, target_pages);
     if (proc_write(pid, base + BASE_HEAP_PAGES_RVA, imm, 4) ||
         proc_read(pid, base + BASE_HEAP_PAGES_RVA, cur, 4) || memcmp(cur, imm, 4)) {
-        logmsg("WARN", "base_highres: base transient heap write failed");
+        uint64_t h2_stock = BASE_HEAP2_STOCK;
+        logmsg("WARN", "base_highres: base transient heap write failed (rolling back)");
+        memcpy(q, &h2_stock, 8);
+        proc_write(pid, base + BASE_HEAP2_RVA, q, 8);
+        write_main_pool(pid, base, POOL_STOCK, "base_highres_rb");
         return 0;
     }
     logmsg("OK", "base_highres: transient %u -> %u MB, heap 2 %llu -> %llu MB, main pool %llu -> %llu MB",
@@ -194,31 +234,28 @@ int apply_base_highres_heap(uint32_t pid, uint64_t base, uint32_t base_highres,
     return 1;
 }
 
-/* Chapter-aware hybrid weather controller:
- *   Cave @ 0x8f6a970 (72 B) + jmp @ 0x151bf25 (7 B).
- *   Mailbox @ 0xe7c7f00: { uint32_t pending, set_hash, cycle_hash }.
+/* Chapter-aware hybrid weather controller (RVAs centralized in offsets.h):
+ *   Cave @ WFIX_CAVE_RVA (72 B) + jmp @ WFIX_SITE_RVA (7 B).
+ *   Mailbox @ WFIX_MAILBOX_RVA: { uint32_t pending, set_hash, cycle_hash }.
  *   When pending != 0, game thread locks 0xe6b6f10, calls 0x53bacd0(set, cyc), unlocks. */
-#define WFIX_CAVE_RVA      0x8f6a970u
-#define WFIX_SITE_RVA      0x151bf25u
-#define WFIX_MAILBOX_RVA   0xe7c7f00u
 
 int apply_weather_cycle_fix(uint32_t pid, uint64_t base, int *already) {
     static const uint8_t cave72[72] = {
-        0x83,0x3d,0x89,0xd5,0x85,0x05,0x00,             /* cmp dword [0xe7c7f00], 0 */
-        0x74,0x33,                                       /* je .done (0x8f6a9ac)     */
-        0xc7,0x05,0x7d,0xd5,0x85,0x05,0x00,0x00,0x00,0x00, /* mov dword [0xe7c7f00], 0 */
-        0x48,0x8d,0x3d,0x86,0xc5,0x74,0x05,             /* lea rdi, [0xe6b6f10]     */
-        0xe8,0xc1,0x66,0x09,0xf7,                        /* call 0x1050 (lock)       */
-        0x8b,0x3d,0x6f,0xd5,0x85,0x05,                   /* mov edi, [0xe7c7f04]     */
-        0x8b,0x35,0x6d,0xd5,0x85,0x05,                   /* mov esi, [0xe7c7f08]     */
-        0xe8,0x30,0x03,0x45,0xfc,                        /* call 0x53bacd0           */
-        0x48,0x8d,0x3d,0x69,0xc5,0x74,0x05,             /* lea rdi, [0xe6b6f10]     */
-        0xe8,0x54,0x66,0x09,0xf7,                        /* call 0x1000 (unlock)     */
-        0x83,0x3d,0x4d,0x7a,0x06,0x02,0x00,             /* cmp dword [0xafd2400], 0 */
-        0xe9,0x74,0x15,0x5b,0xf8                         /* jmp 0x151bf2c            */
+        0x83,0x3d,0x89,0xc9,0x85,0x05,0x00,             /* cmp dword [0xe7c7f00], 0 */
+        0x74,0x33,                                       /* je .done (0x8f6b5ac)     */
+        0xc7,0x05,0x7d,0xc9,0x85,0x05,0x00,0x00,0x00,0x00, /* mov dword [0xe7c7f00], 0 */
+        0x48,0x8d,0x3d,0x86,0xb9,0x74,0x05,             /* lea rdi, [0xe6b6f10]     */
+        0xe8,0xc1,0x5a,0x09,0xf7,                        /* call 0x1050 (lock)       */
+        0x8b,0x3d,0x6f,0xc9,0x85,0x05,                   /* mov edi, [0xe7c7f04]     */
+        0x8b,0x35,0x6d,0xc9,0x85,0x05,                   /* mov esi, [0xe7c7f08]     */
+        0xe8,0x30,0xf7,0x44,0xfc,                        /* call 0x53bacd0           */
+        0x48,0x8d,0x3d,0x69,0xb9,0x74,0x05,             /* lea rdi, [0xe6b6f10]     */
+        0xe8,0x54,0x5a,0x09,0xf7,                        /* call 0x1000 (unlock)     */
+        0x83,0x3d,0x4d,0x6e,0x06,0x02,0x00,             /* cmp dword [0xafd2400], 0 */
+        0xe9,0x74,0x09,0x5b,0xf8                         /* jmp 0x151bf2c            */
     };
     static const uint8_t orig7[7]  = { 0x83,0x3d,0xd4,0x64,0xab,0x09,0x00 };
-    static const uint8_t patch7[7] = { 0xe9,0x46,0xea,0xa4,0x07,0xcc,0xcc };
+    static const uint8_t patch7[7] = { 0xe9,0x46,0xf6,0xa4,0x07,0xcc,0xcc };
     uint8_t cur7[7], cur_cave[72], zeros[12];
 
     if (proc_read(pid, base + WFIX_SITE_RVA, cur7, sizeof(cur7)))

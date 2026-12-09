@@ -200,7 +200,7 @@ int32_t lfc_hook_set_flip_rate(int32_t handle, int32_t rate) {
     int32_t held = get_held_rate(c);
 
     set_game_rate(c, rate);
-    if (held < 0)
+    if (held < 0 || is_off(c))
         return next_set_rate(c)(handle, rate);
     return console_set_rate(c)(handle, held > rate ? held : rate);
 }

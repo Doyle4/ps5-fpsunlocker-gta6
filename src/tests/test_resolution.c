@@ -7,6 +7,7 @@
 #include "vt_camera.h"
 #include "vt_antidowngrade.h"
 #include <assert.h>
+#include <math.h>
 
 static void run(uint32_t pct, uint32_t highres, uint32_t out) {
     g_cfg.res_pct = pct; g_cfg.pro_highres = highres; g_cfg.output_res = out;
@@ -89,7 +90,7 @@ int main(void) {
         assert(parse_refresh_hz("60", &hz) == 0 && hz == REFRESH_HZ_60);
         assert(parse_refresh_hz("120", &hz) == 0 && hz == REFRESH_HZ_120);
         assert(parse_refresh_hz("90", &hz) == -1);
-        assert(sizeof(struct fg_rt_syms) == 2224u);
+        assert(sizeof(struct fg_rt_syms) == 4288u);
         assert(sizeof(struct fg_rt_ctx) == 256u);
         assert(NEW_ARRAY_END_RVA <= FG_RT_CTX_RVA);
         assert(FG_RT_CTX_RVA + sizeof(struct fg_rt_ctx) <= 0xdc87000u);
@@ -202,6 +203,50 @@ int main(void) {
             /* Corrupt one byte outside the patch window -> must not match */
             buf[137u + 5u] ^= 0xffu;
             assert(aob_find_in_buf(buf, sizeof(buf), &ps) == -1);
+        }
+        /* Verify heap_pages_for() clamps negative MB cleanly (no uint32_t UB wrap) */
+        {
+            assert(heap_pages_for(960u, 540u) == 0u);
+            assert(heap_pages_for(640u, 360u) == 0u);
+            run(25u, 1u, 0u);
+            assert(g_heap_pages == 0u);
+        }
+        /* Verify strict vt_config parsing, legacy priority & atomic save/load */
+        {
+            struct vt_config c;
+            vt_config_defaults(&c);
+            assert(vt_config_set_kv(&c, "fps", "abc") == -1);
+            assert(vt_config_set_kv(&c, "fps", "60abc") == -1);
+            assert(vt_config_set_kv(&c, "fps", "-10") == -1);
+            assert(vt_config_set_kv(&c, "sl_color_temp", "nan") == -1);
+            assert(vt_config_set_kv(&c, "sl_color_temp", "inf") == -1);
+            assert(c.fps == 60u); /* untouched after invalid inputs */
+            assert(vt_config_set_kv(&c, "fps", "40") == 0 && c.fps == 40u);
+            assert(vt_config_set_kv(&c, "atw", "0") == 0 && c.atw == 0u);
+            assert(vt_config_set_kv(&c, "no_lens_dist", "1") == 0 && c.no_lens_dist == 1u);
+            assert(vt_config_set_kv(&c, "sl_color_temp", "-0.35") == 0 && c.sliders_custom == 1u);
+
+            const char *p = "/tmp/vt_test_cfg.txt";
+            assert(vt_config_save(&c, p) == 0);
+            struct vt_config c2;
+            assert(vt_config_load(&c2, p) == 0);
+            assert(c2.fps == 40u && c2.atw == 0u && c2.no_lens_dist == 1u);
+            assert(c2.sliders_custom == 1u && fabsf(c2.sl_color_temp - (-0.35f)) < 0.01f);
+            unlink(p);
+
+            /* Legacy fg=2 migrates to lfc=1, unless explicit lfc=0 is also present */
+            FILE *lf = fopen(p, "w");
+            assert(lf != NULL);
+            fprintf(lf, "fg=2\n");
+            fclose(lf);
+            assert(vt_config_load(&c2, p) == 0 && c2.fg == 0u && c2.lfc == 1u);
+
+            lf = fopen(p, "w");
+            assert(lf != NULL);
+            fprintf(lf, "fg=2\nlfc=0\n");
+            fclose(lf);
+            assert(vt_config_load(&c2, p) == 0 && c2.fg == 0u && c2.lfc == 0u);
+            unlink(p);
         }
     }
     puts("all resolution, 120Hz & ViceTuner checks passed");

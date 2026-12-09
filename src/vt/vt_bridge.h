@@ -14,6 +14,8 @@ typedef void (*vt_log_fn)(const char *lvl, const char *fmt, ...);
 typedef void (*vt_cfg_apply_fn)(const struct vt_config *cfg, int live_only);
 typedef void (*vt_temp_read_fn)(int *cpu_c, int *soc_c);
 typedef void (*vt_vrr_read_fn)(int *vrr_on, uint16_t *min_hz, uint16_t *max_hz);
+typedef void (*vt_notify_fn)(const char *fmt, ...);
+typedef int  (*vt_hook_pad_fn)(uint32_t pid, uint64_t base);
 
 struct vt_bridge_io {
     vt_mem_read_fn  read_mem;
@@ -22,6 +24,8 @@ struct vt_bridge_io {
     vt_cfg_apply_fn on_cfg_change;
     vt_temp_read_fn read_temps;
     vt_vrr_read_fn  read_vrr;
+    vt_notify_fn    notify_fn;
+    vt_hook_pad_fn  hook_pad_fn;
 };
 
 int  vt_bridge_init(const struct vt_bridge_io *io, struct vt_config *out_cfg,

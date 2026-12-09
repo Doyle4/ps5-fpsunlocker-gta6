@@ -79,7 +79,8 @@ void logmsg(const char *lvl, const char *fmt, ...) {
     if (g_log) {
         fprintf(g_log, "[%4lu.%03lu] %-4s %s\n", ms / 1000, ms % 1000, lvl, msg);
         fflush(g_log);
-        fsync(fileno(g_log));
+        if (lvl && (strcmp(lvl, "WARN") == 0 || strcmp(lvl, "ERROR") == 0))
+            fsync(fileno(g_log));
     }
 #ifndef HOST_TEST
     klog_printf("[vicetuner] %s %s\n", lvl, msg);

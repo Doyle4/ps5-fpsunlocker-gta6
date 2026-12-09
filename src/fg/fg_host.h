@@ -8,6 +8,7 @@
 int  install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already,
                         uint32_t output_res);
 void hook_fg_rt_upscalers(uint32_t pid, uint64_t base);
+int  try_hook_pad_shortcut(uint32_t pid, uint64_t base);
 void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base, uint32_t weather_fix);
 
 /* Shared with the LFC runtime (lfc/lfc_host.c, gtavi-unlockfps.c): a free 64-bit

@@ -31,6 +31,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#ifndef HOST_TEST
+#include <sys/sysctl.h>
+#endif
 #include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
@@ -51,7 +54,7 @@
 #include <ps5/kernel.h>
 #endif
 
-#define TOOL_VERSION "2.1.1"
+#define TOOL_VERSION "2.2.0"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -320,6 +323,7 @@ int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already, u
     (void)pid; (void)base; (void)frozen; (void)already; (void)output_res; return 0;
 }
 void hook_fg_rt_upscalers(uint32_t pid, uint64_t base) { (void)pid; (void)base; }
+int  try_hook_pad_shortcut(uint32_t pid, uint64_t base) { (void)pid; (void)base; return 0; }
 void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base, uint32_t weather_fix) {
     (void)pid; (void)base; (void)weather_fix;
 }
@@ -404,15 +408,27 @@ static int is_site_patched(uint32_t pid, uint64_t base, const struct patch_site 
 static int apply_site_group(uint32_t pid, uint64_t base,
                             const struct patch_site *sites, unsigned n,
                             const char *group_name, int *all_already) {
-    unsigned i;
+    unsigned i, j;
     int all_alr = 1;
-    int any_already = 0;
+    int alr[8];
+    uint8_t orig[8][24];
+
+    if (n > 8u)
+        return 0;
 
     for (i = 0; i < n; i++) {
-        if (is_site_patched(pid, base, &sites[i])) {
-            any_already = 1;
-        } else {
+        alr[i] = is_site_patched(pid, base, &sites[i]);
+        if (!alr[i]) {
             all_alr = 0;
+            /* Always validate every unpatched site independently (P-01). */
+            if (verify_site(pid, base, &sites[i]) != 1) {
+                logmsg("WARN", "%s context mismatch (%s)", group_name, sites[i].name);
+                return 0;
+            }
+            if (proc_read(pid, base + sites[i].rva, orig[i], sites[i].len)) {
+                logmsg("WARN", "%s pre-read failed (%s)", group_name, sites[i].name);
+                return 0;
+            }
         }
     }
     if (all_alr) {
@@ -422,18 +438,16 @@ static int apply_site_group(uint32_t pid, uint64_t base,
         *all_already = 1;
         return 1;
     }
-    if (!any_already) {
-        for (i = 0; i < n; i++) {
-            if (verify_site(pid, base, &sites[i]) != 1) {
-                logmsg("WARN", "%s context mismatch (%s)", group_name, sites[i].name);
-                return 0;
-            }
-        }
-    }
     for (i = 0; i < n; i++) {
         int dummy = 0;
+        if (alr[i])
+            continue;
         if (apply_site(pid, base, &sites[i], &dummy)) {
-            logmsg("WARN", "%s write failed (%s)", group_name, sites[i].name);
+            logmsg("WARN", "%s write failed (%s); rolling back group", group_name, sites[i].name);
+            for (j = 0; j < i; j++) {
+                if (!alr[j])
+                    proc_write(pid, base + sites[j].rva, orig[j], sites[j].len);
+            }
             return 0;
         }
     }
@@ -499,6 +513,8 @@ static void format_opt_flags(char *buf, size_t sz, int hz_active, int fg_active)
  * measured peaks (883 MB @ 2572x1447, 1066 MB @ 2752x1548) plus a safety margin. */
 static uint32_t heap_pages_for(uint32_t w, uint32_t h) {
     double mb = 340.8 * ((double)w * (double)h / 1e6) - 385.5 + HEAP_MARGIN_MB;
+    if (mb <= 0.0)
+        return 0u;
     uint32_t pages = (uint32_t)(mb * 16.0) + 1u; /* 16 pages of 64 KB per MB */
     return pages;
 }
@@ -546,6 +562,7 @@ static void compute_resolution(void) {
             g_scale = (float)g_cfg.res_pct / 100.0f;
             g_res_w = (uint32_t)((float)ow * g_scale);
             g_res_h = (uint32_t)((float)oh * g_scale);
+            g_heap_pages = 0;
             return;
         }
         if (!g_cfg.pro_highres || g_cfg.output_res != 0)
@@ -870,10 +887,11 @@ static void sync_from_vt_config(const struct vt_config *c) {
     }
 }
 
-/* VRR LFC (lfc=1) holds the flip rate unless FrameGen is switched on in a game that
- * has it. */
+/* VRR LFC (lfc=1) holds the flip rate only in sessions where FrameGen runtime
+ * is NOT installed (both share the libc.prx executable tail & VideoOut GOT slots,
+ * so injecting LFC live when FG is paused would overwrite live FG code). */
 static int lfc_wanted(uint32_t pid, uint64_t base) {
-    return g_cfg.lfc && !(g_cfg.fg && fg_runtime_cave_va(pid, base));
+    return g_cfg.lfc && !fg_runtime_cave_va(pid, base);
 }
 
 /* Puts VRR LFC into the state the settings ask for: at the start of a session, and
@@ -928,19 +946,16 @@ static void on_vt_cfg_change(const struct vt_config *c, int live_only) {
 typedef int (*fn_cpu_temp_t)(int *temp);
 typedef int (*fn_soc_temp_t)(int sensor, int *temp);
 typedef int (*fn_is_trinity_t)(void);
-typedef int (*fn_vo_status_t)(int handle, void *status);
+typedef int (*fn_hw_model_t)(char *buf);
 
-extern int sceVideoOutOpen(int user_id, int bus_type, int index, const void *param);
-extern int sceVideoOutClose(int handle);
-extern int sceVideoOutGetOutputStatus(int handle, void *status);
-extern int sceVideoOutGetResolutionStatus(int handle, void *status);
+extern int sceRegMgrGetInt(uint32_t key, int *val);
 
 static fn_cpu_temp_t   g_fn_cpu_temp      = NULL;
 static fn_soc_temp_t   g_fn_soc_temp      = NULL;
+static fn_is_trinity_t g_fn_has_trinity   = NULL;
 static fn_is_trinity_t g_fn_is_trinity    = NULL;
-static fn_vo_status_t  g_fn_vo_status_vrr = NULL;
+static fn_hw_model_t   g_fn_hw_model      = NULL;
 static int             g_sys_syms_init    = 0;
-static int             g_vo_syms_init     = 0;
 
 static void init_ps5_sys_syms(void) {
     if (g_sys_syms_init) return;
@@ -949,104 +964,41 @@ static void init_ps5_sys_syms(void) {
     if (kernel_dynlib_handle(me, "libkernel_sys.sprx", &kh) != 0 &&
         kernel_dynlib_handle(me, "libkernel.sprx", &kh) != 0)
         return;
-    g_fn_cpu_temp   = (fn_cpu_temp_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelGetCpuTemperature");
-    g_fn_soc_temp   = (fn_soc_temp_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelGetSocSensorTemperature");
-    g_fn_is_trinity = (fn_is_trinity_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelIsTrinityMode");
-    g_sys_syms_init = 1;
+    g_fn_cpu_temp    = (fn_cpu_temp_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelGetCpuTemperature");
+    g_fn_soc_temp    = (fn_soc_temp_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelGetSocSensorTemperature");
+    g_fn_has_trinity = (fn_is_trinity_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelHasTrinityMode");
+    g_fn_is_trinity  = (fn_is_trinity_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelIsTrinityMode");
+    g_fn_hw_model    = (fn_hw_model_t)(uintptr_t)kernel_dynlib_dlsym(me, kh, "sceKernelGetHwModelName");
+    g_sys_syms_init  = 1;
 }
 
 static void read_ps5_vrr(int *vrr_on, uint16_t *min_hz, uint16_t *max_hz) {
-    static int      s_logged_err = 0;
-    static int      s_last_on = -2;
-    static uint32_t s_last_flags = 0xffffffffu;
-    static uint16_t s_last_min = 0, s_last_max = 0;
-    uint32_t raw[32];
-    int h, rc, on;
-    uint32_t flags;
-    uint16_t rmin = 0, rmax = 0;
+    static int s_last_on = -2;
+    int vrr_reg = -1;
+    int rc = sceRegMgrGetInt(0x0a290000u /* SCE_REGMGR_ENT_KEY_VIDEOOUT_VRR */, &vrr_reg);
 
-    if (!g_vo_syms_init) {
-        uint32_t voh = 0;
-        if (kernel_dynlib_handle(getpid(), "libSceVideoOut.sprx", &voh) == 0 && voh != 0) {
-            g_fn_vo_status_vrr = (fn_vo_status_t)(uintptr_t)kernel_dynlib_dlsym(
-                getpid(), voh, "sceVideoOutGetOutputStatusWithVrr");
+    if (rc == 0 && (vrr_reg == 0 || vrr_reg == 1 || vrr_reg == 2)) {
+        /* Verified on PS5 FW 13.60: 0x0a290000 == 1 (Off), 2 (Automatic / On). */
+        int on = (vrr_reg == 2) ? 1 : 0;
+        *vrr_on = on;
+        *min_hz = on ? 48u : 0u;
+        *max_hz = on ? 120u : 0u;
+        if (on != s_last_on) {
+            logmsg("INFO", "videoout: PS5 VRR %s (regmgr 0x0a290000=%d)",
+                   on ? "ON" : "OFF", vrr_reg);
+            s_last_on = on;
         }
-        g_vo_syms_init = 1;
-    }
-
-    h = sceVideoOutOpen(0xFF /* SCE_USER_SERVICE_USER_ID_SYSTEM */, 0 /* MAIN */, 0, NULL);
-    if (h < 0) {
-        if (!s_logged_err) {
-            logmsg("INFO", "videoout: open rc=0x%x (VRR status unknown)", (unsigned)h);
-            s_logged_err = 1;
-        }
-        *vrr_on = -1;
-        *min_hz = 0;
-        *max_hz = 0;
         return;
     }
 
-    memset(raw, 0, sizeof(raw));
-    int used_vrr = 0;
-    rc = -1;
-    if (g_fn_vo_status_vrr) {
-        rc = g_fn_vo_status_vrr(h, raw);
-        if (rc == 0) used_vrr = 1;
+    if (s_last_on != -1) {
+        logmsg("INFO", "videoout: regmgr VRR key unavailable (rc=0x%x val=%d)",
+               (unsigned)rc, vrr_reg);
+        s_last_on = -1;
     }
-    if (rc != 0) {
-        memset(raw, 0, sizeof(raw));
-        rc = sceVideoOutGetOutputStatus(h, raw);
-    }
-    if (rc != 0) {
-        uint32_t res_raw[16];
-        memset(res_raw, 0, sizeof(res_raw));
-        int rrc = sceVideoOutGetResolutionStatus(h, res_raw);
-        sceVideoOutClose(h);
-        if (!s_logged_err) {
-            logmsg("INFO", "videoout: out_st rc=0x%x res_st rc=0x%x raw=%08x %08x %08x %08x %08x %08x",
-                   (unsigned)rc, (unsigned)rrc,
-                   res_raw[0], res_raw[1], res_raw[2], res_raw[3], res_raw[4], res_raw[5]);
-            s_logged_err = 1;
-        }
-        *vrr_on = -1;
-        *min_hz = 0;
-        *max_hz = 0;
-        return;
-    }
-    sceVideoOutClose(h);
-
-    if (!used_vrr) {
-        *vrr_on = -1;
-        *min_hz = 0;
-        *max_hz = 0;
-        return;
-    }
-
-    flags = raw[4]; /* +0x10: output flags (bit 0x10 = VRR active) */
-    on = (flags & 0x10u) ? 1 : 0;
-    {
-        const uint16_t *u16 = (const uint16_t *)raw;
-        uint16_t a = u16[24]; /* +0x30: VRR min Hz */
-        uint16_t b = u16[25]; /* +0x32: VRR max Hz */
-        if (a >= 24u && a <= 120u && b >= a && b <= 240u) {
-            rmin = a;
-            rmax = b;
-        }
-    }
-
-    if (on != s_last_on || flags != s_last_flags || rmin != s_last_min || rmax != s_last_max) {
-        logmsg("INFO", "videoout: vrr=%d flags=0x%x range=%u-%uHz (with_vrr=%d raw=%08x %08x %08x %08x %08x %08x %08x %08x)",
-               on, flags, (unsigned)rmin, (unsigned)rmax, used_vrr,
-               raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[12], raw[13]);
-        s_last_on    = on;
-        s_last_flags = flags;
-        s_last_min   = rmin;
-        s_last_max   = rmax;
-    }
-
-    *vrr_on = on;
-    *min_hz = rmin;
-    *max_hz = rmax;
+    *vrr_on = -1;
+    *min_hz = 0;
+    *max_hz = 0;
 }
 
 static void read_ps5_temps(int *cpu_c, int *soc_c) {
@@ -1059,8 +1011,30 @@ static void read_ps5_temps(int *cpu_c, int *soc_c) {
 }
 
 static int detect_ps5_pro(void) {
+    char model[32];
+    uint64_t physmem = 0;
+    size_t sz = sizeof(physmem);
+    int pro = 0;
     init_ps5_sys_syms();
-    return (g_fn_is_trinity && g_fn_is_trinity() != 0) ? 1 : 0;
+
+    /* 1. Hardware model string (CFI-7xxx = PS5 Pro; CFI-1xxx/2xxx = Fat/Slim). */
+    memset(model, 0, sizeof(model));
+    if (g_fn_hw_model && g_fn_hw_model(model) == 0 && model[0]) {
+        logmsg("INFO", "console model %s", model);
+        if (strncmp(model, "CFI-7", 5) == 0)
+            pro = 1;
+    }
+    /* 2. Hardware capability check (works even for non-Pro-manifest homebrew). */
+    if (!pro && g_fn_has_trinity && g_fn_has_trinity() != 0)
+        pro = 1;
+    /* 3. Physical RAM check (Base PS5 = 16 GB, PS5 Pro = 18 GB = 16 GDDR6 + 2 DDR5). */
+    if (!pro && sysctlbyname("hw.physmem", &physmem, &sz, NULL, 0) == 0 &&
+        physmem > 17716740096ull)
+        pro = 1;
+    /* 4. Per-process Trinity mode fallback. */
+    if (!pro && g_fn_is_trinity && g_fn_is_trinity() != 0)
+        pro = 1;
+    return pro;
 }
 #endif
 
@@ -1095,10 +1069,15 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
            (unsigned long long)base);
 
     if (g_heap_pages && !apply_highres_heap(pid, base, g_heap_pages, g_cfg.fg)) {
-        /* Heap could not be enlarged: fall back to the largest mod-4 size below stock. */
+        /* Heap could not be enlarged: fall back to the largest mod-4 size below stock,
+         * preserving any AOB-relocated FPS RVAs discovered during verify_gtavi_process(). */
+        uint32_t fps_rva0 = b->fps[0].rva;
+        uint32_t fps_rva1 = b->fps[1].rva;
         g_cfg.res_pct = 66u;
         g_cfg.pro_highres = 0u;
         build_patches(b);
+        b->fps[0].rva = fps_rva0;
+        b->fps[1].rva = fps_rva1;
         notify("high-res heap not applied; using %ux%u. Start GTAVI after this payload.",
                g_res_w, g_res_h);
     } else if (g_cfg.base_highres) {
@@ -1229,8 +1208,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     }
 #endif
 
-    if (fg_probe_hooked)
-        hook_fg_rt_upscalers(pid, base);
+    hook_fg_rt_upscalers(pid, base);
 
     if (force120_hooked) {
         uint32_t st = wait_force120hz_result(pid, base);
@@ -1259,11 +1237,11 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         (!g_cfg.low_reflections || low_refl_alr) && (!g_cfg.low_volumetric || low_vol_alr) &&
         (!g_cfg.lod_scale || lod_alr) && (!g_cfg.low_bvh || low_bvh_alr) &&
         (g_cfg.motion_blur || mb_alr) && (!g_cfg.fg || fg_probe_alr)) {
-        notify("already active (Res %u%%%s).", g_cfg.res_pct, flags);
+        logmsg("INFO", "already active (Res %u%%%s).", g_cfg.res_pct, flags);
     } else if (taa2u_applied) {
-        notify("FPS Unlocked, Res %u%%%s", g_cfg.res_pct, flags);
+        logmsg("INFO", "applied: Res %u%%%s", g_cfg.res_pct, flags);
     } else {
-        notify("FPS Unlocked%s", flags);
+        logmsg("INFO", "applied%s", flags);
     }
 
 #ifndef HOST_TEST
@@ -1316,7 +1294,9 @@ int main(void) {
             .log_fn        = logmsg,
             .on_cfg_change = on_vt_cfg_change,
             .read_temps    = read_ps5_temps,
-            .read_vrr      = read_ps5_vrr
+            .read_vrr      = read_ps5_vrr,
+            .notify_fn     = notify_raw,
+            .hook_pad_fn   = try_hook_pad_shortcut
         };
         struct vt_config vcfg;
         char vt_url[96] = "";
@@ -1342,21 +1322,11 @@ int main(void) {
         uint32_t pid = 0;
         char titleid[16] = "?";
 
-        if (list_eboot_procs(procs, &proc_n)) {
-            sleep(1);
-            continue;
-        }
-
-        /* Sleep gently while the already-patched GTAVI session is alive */
+        /* While an already-patched GTAVI session is alive, avoid enumerating all
+         * processes via sysctl on every tick: a single kill(pid, 0) liveness check
+         * is O(1) and keeps background CPU overhead near zero. */
         if (patched_pid) {
-            int alive = 0;
-            for (i = 0; i < proc_n; i++) {
-                if (procs[i].pid == patched_pid) {
-                    alive = 1;
-                    break;
-                }
-            }
-            if (alive) {
+            if (kill((pid_t)patched_pid, 0) == 0) {
 #ifndef HOST_TEST
                 vt_bridge_poll(50);
                 if (g_cfg.weather_fix && g_active_base)
@@ -1376,6 +1346,11 @@ int main(void) {
 #endif
             skipped_n = 0;
             poll = 0;
+        }
+
+        if (list_eboot_procs(procs, &proc_n)) {
+            sleep(1);
+            continue;
         }
 
         for (i = 0; i < proc_n; i++) {
