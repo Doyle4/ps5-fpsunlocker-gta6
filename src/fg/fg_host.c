@@ -24,6 +24,10 @@ uint64_t sceKernelGetTscFrequency(void);
 
 static uint64_t g_fg_cave_va = 0ull;
 
+void fg_host_reset_session(void) {
+    g_fg_cave_va = 0ull;
+}
+
 int patch_fg_blob_base(uint8_t *blob, size_t len, uint64_t eboot_base,
                        size_t *out_magic_off) {
     uint64_t magic = FG_RT_BASE_MAGIC;
@@ -898,6 +902,7 @@ void wait_and_dump_fg_runtime(uint32_t pid, uint64_t base, uint32_t weather_fix)
 }
 
 #else
+void fg_host_reset_session(void) {}
 int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already, uint32_t output_res) {
     (void)pid; (void)base; (void)frozen; (void)already; (void)output_res; return 0;
 }

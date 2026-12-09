@@ -319,6 +319,7 @@ int install_force120hz(uint32_t pid, uint64_t base, int *frozen, int *already) {
 uint32_t wait_force120hz_result(uint32_t pid, uint64_t base) {
     (void)pid; (void)base; return 0;
 }
+void fg_host_reset_session(void) {}
 int install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already, uint32_t output_res) {
     (void)pid; (void)base; (void)frozen; (void)already; (void)output_res; return 0;
 }
@@ -1052,6 +1053,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     char flags[160];
     int match;
 
+    fg_host_reset_session();
     logmsg("OK", "found %s pid %u%s, verifying eboot...", titleid, pid,
            already_open ? " (already open)" : "");
 

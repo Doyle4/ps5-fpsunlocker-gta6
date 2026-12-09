@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+void fg_host_reset_session(void);
 int  install_fg_runtime(uint32_t pid, uint64_t base, int *frozen, int *already,
                         uint32_t output_res);
 void hook_fg_rt_upscalers(uint32_t pid, uint64_t base);
