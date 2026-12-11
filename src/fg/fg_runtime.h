@@ -28,6 +28,7 @@
  *   +0x00000000..+0x01fdffff : 4K R10G10B10A2_UNORM generated frame (buf[2])
  *   +0x01fe0000..+0x01ffffff : 128 KB scratchpad (fence, T# descriptors, shader, CB ring) */
 #define FG_SCRATCH_OFF         0x01fe0000ull
+#define FG_BUF3_OFF            0x02000000ull   /* +32 MB: 4th swapchain buffer (buf[3]) */
 #define FG_FENCE_OFF           0x0100ull   /* GPU release_mem fence dword */
 #define FG_LAST_SKIPS_OFF      0x0104ull   /* 60 Hz VBlank phase-nudge counter */
 #define FG_VEL_TD_OFF          0x0180ull   /* 32-byte RG16F velocity T# descriptor */
@@ -43,7 +44,7 @@ struct fg_rt_ctrl {
     uint32_t fg_paused;        /* +0x00: 0 = active, 1 = paused live (no restart) */
     uint32_t atw_disabled;     /* +0x04: 0 = ATW active (default), 1 = ATW off live */
     uint32_t fg_mode;          /* +0x08: 0 = Low-Latency (N+0.5), 1 = Smooth (N-1<->N) */
-    uint32_t reserved;         /* +0x0c */
+    uint32_t pp_flags;         /* +0x0c: [7:0]=sharp, [15:8]=depth_fx, [23:16]=dof_focus, [24]=reflex */
 };
 _Static_assert(sizeof(struct fg_rt_ctrl) == 16, "fg_rt_ctrl must be 16 bytes");
 
@@ -79,15 +80,15 @@ struct fg_rt_syms {
     uint32_t inv_out_h_bits;   /* +0x8c: IEEE-754 bits of 1.0f / out_h */
     uint32_t half_out_w_bits;  /* +0x90: IEEE-754 bits of 0.5f * out_w */
     uint32_t half_out_h_bits;  /* +0x94: IEEE-754 bits of 0.5f * out_h */
-    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 4096) */
+    uint32_t shader_size;      /* +0x98: PS5 Oberon gfx1013 shader size (<= 5120) */
     uint32_t tsc_khz;          /* +0x9c: CPU TSC frequency in kHz (for submit_tsc wait) */
-    uint8_t  shader_code[4096];/* +0xa0..+0x109f: PS5 Oberon gfx1013 ISA binary */
-    uint64_t fn_pad_read_state;/* +0x10a0: libScePad scePadReadState (for ATW) */
-    uint64_t fn_get_out_vrr;   /* +0x10a8: libSceVideoOut sceVideoOutGetOutputStatusWithVrr */
-    uint64_t fn_submit_dcb;    /* +0x10b0: libSceAgcDriver sceAgcDriverSubmitDcb */
-    uint64_t fn_dcb_set_flip;  /* +0x10b8: libSceAgc sceAgcDcbSetFlip */
+    uint8_t  shader_code[5120];/* +0xa0..+0x149f: PS5 Oberon gfx1013 ISA binary */
+    uint64_t fn_pad_read_state;/* +0x14a0: libScePad scePadReadState (for ATW) */
+    uint64_t fn_get_out_vrr;   /* +0x14a8: libSceVideoOut sceVideoOutGetOutputStatusWithVrr */
+    uint64_t fn_submit_dcb;    /* +0x14b0: libSceAgcDriver sceAgcDriverSubmitDcb */
+    uint64_t fn_dcb_set_flip;  /* +0x14b8: libSceAgc sceAgcDcbSetFlip */
 };
-_Static_assert(sizeof(struct fg_rt_syms) == 4288, "fg_rt_syms must be 4288 bytes");
+_Static_assert(sizeof(struct fg_rt_syms) == 5312, "fg_rt_syms must be 5312 bytes");
 
 /* Writable live telemetry & cross-thread state stored in eboot .bss (0xdc86900,
  * 256 bytes). Safe to be zero-initialized by crt0 on boot. */

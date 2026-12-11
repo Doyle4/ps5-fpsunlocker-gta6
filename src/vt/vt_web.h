@@ -54,7 +54,7 @@ struct vt_state {
 
 int  vt_web_get_local_ip(char *buf, size_t cap);
 int  vt_web_start(uint16_t port);
-void vt_web_poll(int srv_fd, struct vt_state *st, int timeout_ms);
+int  vt_web_poll(int srv_fd, struct vt_state *st, int timeout_ms);
 void vt_web_stop(int srv_fd);
 
 #endif /* VT_WEB_H */

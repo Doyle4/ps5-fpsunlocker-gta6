@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VT_VERSION      "2.2.0"
+#define VT_VERSION      "2.3.0"
 #define VT_DATA_DIR     "/data/vicetuner"
 #define VT_CONFIG_PATH  "/data/vicetuner/config.txt"
 #define VT_LEGACY_PATH  "/data/gtavi-unlockfps/fps.txt"
@@ -31,7 +31,11 @@ struct vt_config {
     uint32_t close_fix;       /* 0/1 (default 1) */
     uint32_t weather_fix;     /* 0=off, 1=auto(chapter), 2=winter, 3=spring, 4=summer, 5=autumn */
     uint32_t fg;              /* 0 = off, 1 = FrameGen (2, v2.0.0's VRR LFC, is read as lfc=1) */
-    uint32_t fg_mode;         /* 0 = Low-Latency (Forward N+0.5), 1 = Smooth (Bidirectional N-1<->N) */
+    uint32_t fg_mode;         /* 0 = Low-Latency 2x, 1 = Smooth 2x, 2 = Smooth 3x (40->120 Hz) */
+    uint32_t fg_sharpness;    /* 0..100: Native PS5 GPU RCAS sharpening on generated frames */
+    uint32_t fg_depth_fx;     /* 0 = off, 1 = foreground-only RCAS, 2 = depth-aware Photo DoF */
+    uint32_t fg_dof_focus;    /* 0..100: reversed-Z focal plane distance for Depth DoF (default 50) */
+    uint32_t reflex;          /* 0/1: PS5 Reflex / Anti-Lag GPU EOP queue cap (default 0) */
     uint32_t atw;             /* 0/1: DualSense Depth-Aware ATW on generated frames (default 1) */
     uint32_t lfc;             /* 0/1: VRR LFC by flip rate on 120 Hz VRR; steps aside for FrameGen */
 

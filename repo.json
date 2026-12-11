@@ -6,16 +6,16 @@
       "id": "gtavi-unlockfps",
       "name": "ViceTuner",
       "filename": "ViceTuner_v2.2.0.elf",
-      "url": "https://github.com/HSgod/ps5-fpsunlocker-gta6/releases/download/v2.2.0/ViceTuner_v2.2.0.elf",
+      "url": "https://github.com/HSgod/ViceTuner/releases/download/v2.2.0/ViceTuner_v2.2.0.elf",
       "description": "All-in-one GTA VI live runtime tuner for PS5 & PS5 Pro: FPS Unlocker, Native GPU Frame Generation & VRR LFC, 120 Hz, PS5 ReShade, Camera FOV & Ultrawide, Anti-Downgrade, DRS and Dynamic Weather",
       "version": "v2.2.0",
       "last_update": "2026-12-09",
       "category": "Game Patches",
-      "checksum": "8a3ddf04cc24740feee3da2be12aae299b74ce308fcb3d97ab1fde409b9d9b46",
+      "checksum": "65717d7677211c074bfa9d85d98f0f020eb0af25d351feb4e1ec2f057a2e8c73",
       "author": "HSgod",
       "icon_key": "vicetuner",
-      "details_url": "https://raw.githubusercontent.com/HSgod/ps5-fpsunlocker-gta6/main/README.md",
-      "source": "https://github.com/HSgod/ps5-fpsunlocker-gta6"
+      "details_url": "https://raw.githubusercontent.com/HSgod/ViceTuner/main/README.md",
+      "source": "https://github.com/HSgod/ViceTuner"
     }
   ]
 }

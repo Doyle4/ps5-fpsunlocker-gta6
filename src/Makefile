@@ -22,7 +22,7 @@ VT_SRCS := vt/vt_bridge.c vt/vt_config.c vt/vt_web.c vt/vt_timecycle.c vt/vt_cam
 VT_LIBS := -lSceIpmi -lSceAppInstUtil -lSceUserService -lSceSystemService -lSceVideoOut -lSceRegMgr
 FG_CFLAGS := -Oz -fPIE -ffreestanding -fno-stack-protector -fomit-frame-pointer \
              -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-plt -fno-jump-tables \
-             -fmerge-all-constants -Wall -Wextra -Werror -I. -Ifg
+             -fmerge-all-constants -falign-functions=1 -Wall -Wextra -Werror -I. -Ifg
 GPU_AS := $(shell command -v clang-18 || command -v clang)
 GPU_OBJCOPY := $(shell command -v llvm-objcopy-18 || command -v llvm-objcopy || echo $(OBJCOPY))
 
@@ -32,7 +32,7 @@ fg_runtime_blob.h: fg/fg_runtime.c fg/fg_runtime.h fg/fg_sched.h fg/fg_runtime.l
 	$(CC) $(FG_CFLAGS) -c fg/fg_runtime.c -o fg_runtime.o
 	$(LD) -T fg/fg_runtime.ld --build-id=none -o fg_runtime.elf fg_runtime.o
 	$(OBJCOPY) -O binary -j .text fg_runtime.elf fg_runtime.bin
-	@sz=$$(wc -c < fg_runtime.bin); echo "FG_RUNTIME_BLOB size: $$sz / 16384 B (private PRX cave; eboot fallback <= 5696 B)"; test $$sz -le 16384
+	@sz=$$(wc -c < fg_runtime.bin); echo "FG_RUNTIME_BLOB size: $$sz / 9232 B (libc.prx tail)"; test $$sz -le 9232
 	{ echo '/* Auto-generated from fg/fg_runtime.c */'; \
 	  echo 'static const uint8_t FG_RUNTIME_BLOB[] = {'; \
 	  od -An -tx1 -v fg_runtime.bin | awk '{ for (i=1; i<=NF; i++) printf "0x%s,", $$i; printf "\n"; }'; \

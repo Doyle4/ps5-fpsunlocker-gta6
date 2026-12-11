@@ -4,6 +4,7 @@
 #include "vt_ui_blob.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,8 +73,13 @@ void vt_web_stop(int srv_fd) {
 
 static void send_all(int fd, const char *data, size_t len) {
     size_t sent = 0;
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL;
+#else
+    const int flags = 0;
+#endif
     while (sent < len) {
-        ssize_t n = send(fd, data + sent, len - sent, 0);
+        ssize_t n = send(fd, data + sent, len - sent, flags);
         if (n <= 0) break;
         sent += (size_t)n;
     }
@@ -307,8 +313,8 @@ static void handle_client(int cfd, struct vt_state *st) {
     send_response(cfd, "404 Not Found", "text/plain", "Not Found", 9);
 }
 
-void vt_web_poll(int srv_fd, struct vt_state *st, int timeout_ms) {
-    if (srv_fd < 0) return;
+int vt_web_poll(int srv_fd, struct vt_state *st, int timeout_ms) {
+    if (srv_fd < 0) return -1;
 
     fd_set rfds;
     FD_ZERO(&rfds);
@@ -318,7 +324,11 @@ void vt_web_poll(int srv_fd, struct vt_state *st, int timeout_ms) {
     tv.tv_sec  = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
 
-    if (select(srv_fd + 1, &rfds, NULL, NULL, &tv) > 0 && FD_ISSET(srv_fd, &rfds)) {
+    int rc = select(srv_fd + 1, &rfds, NULL, NULL, &tv);
+    if (rc < 0)
+        return (errno == EINTR) ? 0 : -1;
+
+    if (rc > 0 && FD_ISSET(srv_fd, &rfds)) {
         int cfd = accept(srv_fd, NULL, NULL);
         if (cfd >= 0) {
             struct timeval ctv = { 1, 0 };
@@ -326,6 +336,9 @@ void vt_web_poll(int srv_fd, struct vt_state *st, int timeout_ms) {
             setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &ctv, sizeof(ctv));
             handle_client(cfd, st);
             close(cfd);
+        } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK && errno != ECONNABORTED) {
+            return -1;
         }
     }
+    return 0;
 }

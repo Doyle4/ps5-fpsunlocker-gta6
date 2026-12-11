@@ -15,6 +15,15 @@
 #define FG_SCHED_MIN_FRAME_US 12500u   /* 80 FPS real floor */
 #define FG_SCHED_MAX_FRAME_US 45000u   /* 22 FPS real ceiling */
 
+struct fg_held_slot {
+    uint32_t buf;             /* swapchain buffer index (0 or 1) */
+    uint32_t mode;            /* flip_mode */
+    uint32_t eop_val;         /* target 32-bit EOP fence value from IT_RELEASE_MEM (0 = pending) */
+    uint32_t ready;           /* 1 once SubmitDcb (or failsafe) released this slot */
+    uint64_t arg;             /* real flipArg */
+    uint64_t eop_va;          /* GPU EOP label address (from IT_RELEASE_MEM) */
+};
+
 struct fg_pace_ctl {
     uint32_t render_us[3];    /* ring buffer of last 3 real-frame render times */
     uint32_t seen;            /* valid real frames since last reset */
@@ -32,7 +41,8 @@ struct fg_pace_ctl {
     int32_t  pad_ry;          /* latest right-stick Y (-128..+127) */
     int32_t  game_rx;         /* right-stick X at previous frame submit */
     int32_t  game_ry;         /* right-stick Y at previous frame submit */
-    uint32_t atw_calib_n;     /* auto-calibration sample count */
+    uint32_t atw_calib_n;     /* auto-calibration X sample count */
+    uint32_t atw_calib_y;     /* auto-calibration Y sample count */
     int32_t  atw_sens_x_q8;   /* Q8 half-frame px per full right-stick X (256 = 1.0 px) */
     int32_t  atw_sens_y_q8;   /* Q8 half-frame px per full right-stick Y (256 = 1.0 px) */
     /* Skip reason telemetry (diagnoses why FG skipped a generated flip) */
@@ -48,42 +58,37 @@ struct fg_pace_ctl {
     uint32_t vrr_flags;       /* raw[4] (+0x10 flags word) */
     uint16_t vrr_min_hz;      /* +0x30 VRR min Hz */
     uint16_t vrr_max_hz;      /* +0x32 VRR max Hz */
-    /* Read-only sceAgcDriverSubmitDcb probe (Step 1 of Bidirectional Smooth FG) */
+    /* Mode 2 (Smooth Bidirectional N-1<->N) zero-stall 4-slot FIFO ring */
     uint32_t dcb_calls;       /* total sceAgcDriverSubmitDcb calls */
-    uint32_t dcb_snap_done;   /* 1 once a frame DCB snapshot was captured */
-    uint64_t dcb_a0;          /* arg0 (rdi) of captured call */
-    uint64_t dcb_a1;          /* arg1 (rsi) of captured call */
-    uint64_t dcb_a2;          /* arg2 (rdx) of captured call */
-    uint64_t dcb_a3;          /* arg3 (rcx) of captured call */
-    uint64_t dcb_a4;          /* arg4 (r8)  of captured call */
-    uint64_t dcb_a5;          /* arg5 (r9)  of captured call */
-    uint64_t dcb_words[8];    /* first 8 qwords of descriptor pointer (if canonical) */
-    uint32_t dcb_tail[16];    /* last 16 PM4 dwords of command buffer (EOP flip area) */
-    uint32_t dcb_flip_off;    /* dword index in ib1 matching vo_handle/flipArg, or 0xffffffff */
-    uint32_t dcb_flip_ctx[8]; /* 8 dwords around dcb_flip_off in ib1 */
     uint32_t sf_calls;        /* total sceAgcDcbSetFlip calls */
-    uint32_t sf_buf;          /* last display_buffer_index */
-    uint32_t sf_mode;         /* last flip_mode */
-    uint32_t sf_pkt0;         /* PM4 header dword[0] returned by sceAgcDcbSetFlip */
-    uint64_t sf_arg;          /* last flip_arg */
+    uint32_t sf_pkt0;         /* last PM4 header or "SMTH" marker */
+    uint32_t last_sf_exec;    /* c->exec_count at last sceAgcDcbSetFlip (instant Pause detect) */
     uint64_t fn_dcb_set_flip; /* late-resolved libSceAgc sceAgcDcbSetFlip (writable) */
-    /* Mode 2 (Smooth Bidirectional N-1<->N) flip-holdback mailbox */
-    uint32_t held_armed;      /* 1 = fg_hook_dcb_set_flip suppressed flip, awaiting SubmitDcb */
-    uint32_t held_seq;        /* increments after SubmitDcb kicks held frame N to GPU */
-    uint32_t held_buf;        /* held swapchain buffer index (0 or 1) */
-    uint32_t held_mode;       /* held flip_mode */
-    uint32_t eop_val;         /* target 32-bit EOP fence value from IT_RELEASE_MEM */
-    uint32_t held_done;       /* increments once fg_pace_thread latches held frame N */
-    uint64_t held_arg;        /* held real flipArg */
-    uint64_t eop_va;          /* GPU EOP label address (from IT_RELEASE_MEM) */
-    uint32_t held_in_flight;  /* 1 while held frame N has not yet submitted real flip N */
-    uint32_t held_flush;      /* 1 = next frame arrived; wake fg_pace_thread to flip N now */
+    struct fg_held_slot held_q[4];
+    uint32_t held_head;       /* consumer index (fg_pace_thread) */
+    uint32_t held_tail;       /* producer index (fg_hook_dcb_set_flip) */
+    uint32_t held_flush;      /* 1 = Pause/mode-change drain requested */
+    uint32_t sf_taken_over;   /* 1 = Smooth took over SetFlip; never mix back to GPU DCB flip */
+    /* PS5 Reflex / Anti-Lag: sync CPU to Frame N-1 EOP fence after submitting Frame N */
+    uint64_t reflex_eop_va;
+    uint32_t reflex_eop_val;
+    uint32_t reflex_prev_val;
 };
 
 static inline uint32_t fg_sched_median3(uint32_t a, uint32_t b, uint32_t c) {
     if (a > b) { uint32_t t = a; a = b; b = t; }
     if (b > c) b = c;
     return a > b ? a : b;
+}
+
+static inline void fg_sched_reset_pacing(struct fg_pace_ctl *s) {
+    if (!s) return;
+    s->seen = 0u;
+    s->paced_frame_us = 0u;
+    s->prev_wait_us = FG_SCHED_WAIT_UNKNOWN;
+    s->render_us[0] = 0u;
+    s->render_us[1] = 0u;
+    s->render_us[2] = 0u;
 }
 
 static inline void fg_sched_reset(struct fg_pace_ctl *s) {
@@ -227,8 +232,9 @@ static inline void fg_atw_update_calib(struct fg_pace_ctl *s,
     if (ady > (3 * 256) && ady < (250 * 256) && (ry > 24 || ry < -24)) {
         int32_t est_y = fg_atw_clampi((int32_t)(((int64_t)mv_dy_q8 * 128) / ry),
                                       -90 * 256, 90 * 256);
-        s->atw_sens_y_q8 = (s->atw_calib_n <= 1u)
+        s->atw_sens_y_q8 = (s->atw_calib_y == 0u)
             ? est_y : ((s->atw_sens_y_q8 * 15 + est_y) / 16);
+        s->atw_calib_y++;
     }
 }
 
@@ -240,10 +246,12 @@ static inline void fg_atw_compute_nudge_bits(const struct fg_pace_ctl *s,
     int32_t dx_q8 = 0, dy_q8 = 0;
     if (s->atw_calib_n >= 8u) {
         int32_t drx = live_rx - s->game_rx;
-        int32_t dry = live_ry - s->game_ry;
         if (drx > 6 || drx < -6)
             dx_q8 = fg_atw_clampi((int32_t)(((int64_t)drx * s->atw_sens_x_q8) / 256),
                                   -24 * 256, 24 * 256);
+    }
+    if (s->atw_calib_y >= 8u) {
+        int32_t dry = live_ry - s->game_ry;
         if (dry > 6 || dry < -6)
             dy_q8 = fg_atw_clampi((int32_t)(((int64_t)dry * s->atw_sens_y_q8) / 256),
                                   -18 * 256, 18 * 256);

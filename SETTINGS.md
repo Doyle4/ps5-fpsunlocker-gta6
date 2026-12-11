@@ -22,7 +22,7 @@ low_volumetric=1
 fg=1
 fg_mode=1
 ```
-* **Best FrameGen experience on base PS5 (120 Hz VRR):** locks a rock-solid **`40.00 FPS`** base (`25.0 ms`) at **`1920×1080` → `TAA2U` 4K** and doubles output to **`80 FPS`**. Uses **Smooth (`fg_mode=1`, default)** for the cleanest image with reduced ghosting; switch to **Low-Latency (`fg_mode=0`)** live in the Web UI if you prefer 0 ms holdback + DualSense ATW. *(Enable `fg=1` before launching GTAVI to reserve the 32 MB buffer.)*
+* **Best FrameGen experience on base PS5 (120 Hz VRR):** locks a rock-solid **`40.00 FPS`** base (`25.0 ms`) at **`1920×1080` → `TAA2U` 4K** and doubles output to **`80 FPS`**. Uses **Smooth 2x (`fg_mode=1`, default)** for the cleanest image with reduced ghosting; switch live in the Web UI (or via `L1 + R1 + D-Pad Up`) to **Low-Latency 2x (`fg_mode=0`)** for 0 ms holdback + DualSense ATW, or **Smooth 3x (`fg_mode=2`)** for experimental `40 → 120 FPS` on 120 Hz. Optional live add-ons: **`reflex=1`** (PS5 Reflex / Anti-Lag) and **`fg_sharpness=35`** (native PS5 GPU RCAS sharpening). *(Enable `fg=1` before launching GTAVI to reserve the 64 MB buffer.)*
 * Light visual cuts (`low_shadows=1`, `low_reflections=1`, `low_volumetric=1`, `lod_scale=80`) keep GPU headroom free so dense city scenes don't drop below 40 FPS or starve the FG shader.
 
 ### 2. Smooth 60 FPS via Frame Generation (`30 → 60 FPS`, 60 Hz TVs)
@@ -77,7 +77,7 @@ motion_blur=0
 fg=1
 fg_mode=1
 ```
-* Locks a rock-solid **`40.00 FPS`** base at **`2304×1296` → PSSR 4K** and doubles output to **`80 FPS`** natively on the GPU (`fg=1`, enable before launching GTAVI). Uses **Smooth (`fg_mode=1`, default)** for the cleanest image; switch live to **Low-Latency (`fg_mode=0`)** for 0 ms holdback + DualSense ATW. On **60 Hz TVs**, set `fps=30` and `fg_mode=1` (`30 → 60` Smooth).
+* Locks a rock-solid **`40.00 FPS`** base at **`2304×1296` → PSSR 4K** and doubles output to **`80 FPS`** natively on the GPU (`fg=1`, enable before launching GTAVI). Uses **Smooth 2x (`fg_mode=1`, default)** for the cleanest image; switch live (Web UI or `L1 + R1 + D-Pad Up`) to **Low-Latency 2x (`fg_mode=0`)** or experimental **Smooth 3x (`fg_mode=2`, `40 → 120 FPS` on 120 Hz)**, and optionally enable **`reflex=1`** / **`fg_sharpness=35`**. On **60 Hz TVs**, set `fps=30` and `fg_mode=1` (`30 → 60` Smooth).
 
 ### 2. Locked 40 FPS on 120 Hz Displays *(Recommended — Native, No FG)*
 ```ini
@@ -136,7 +136,7 @@ FPS varies heavily by location (indoors / beach vs dense city driving). Typical 
 | **PS5 Fat / Slim** | `fps=60`, `res_pct=50`, `output_res=0` | **~44–55+** | Unlocked VRR mode; add `low_shadows=2`, `low_volumetric=1`, `lod_scale=80` for higher lows. |
 | **PS5 Pro** | `fps=30`, `res_pct=60`, `fg=1`, `refresh_hz=auto` | **Locked 60 (FG)** | High-res PSSR 4K doubled to 60 FPS. |
 | **PS5 Pro** | `fps=40`, `res_pct=60`–`80`, `refresh_hz=auto`, `pro_highres=1` | **Locked 40** | Sharpest playable native mode with full RT (`85%+` dips below 30 FPS). |
-| **PS5 Pro** | `fps=60`, `res_pct=50`–`55`, `pro_rt_half=0/1` | **~50–60** | Native 60 FPS VRR (`pro_rt_half=1` + `res_pct=50` stays ~55–60). |
+| **PS5 Pro** | `fps=60`, `res_pct=50`–`55`, `pro_rt_half=0/1` | **~41–60** | Native 60 FPS VRR (CPU-bound in dense city areas; `pro_rt_half=1` helps GPU-bound scenes, while `lod_scale=80` / `low_bvh=1` help city lows). |
 
 ---
 
@@ -159,8 +159,8 @@ FPS varies heavily by location (indoors / beach vs dense city driving). Typical 
 
 All tweaks below can be combined with any preset above (load the payload **before** starting GTAVI; see **[SETUP.md](SETUP.md)** for full details):
 
-* **`fg=1`** *(Enable before launch)* — enables native PS5 Frame Generation (must be enabled before launching GTAVI so ViceTuner can reserve 32 MB from the Main Pool and register the 3rd swapchain buffer at boot; once launched with `fg=1`, pausing/resuming FG works live).
-* **`fg_mode=1` / `0`** *(Live, default `1` = Smooth)* — selects the Frame Generation engine live in Web UI (**Performance -> Frame Generation**): `1` = **Smooth** (default: bidirectional `N-1 ↔ N`, cleanest image and minimal ghosting for `30 → 60` and `40 → 80`); `0` = **Low-Latency** (forward `N+0.5` + DualSense ATW, 0 ms holdback, lowest input lag for `40 → 80`).
+* **`fg=1`** *(Enable before launch)* — enables native PS5 Frame Generation (must be enabled before launching GTAVI so ViceTuner can reserve 64 MB from the Main Pool and register the 3rd and 4th swapchain buffers (`buf[2]` & `buf[3]`) at boot; once launched with `fg=1`, pausing/resuming FG works live).
+* **`fg_mode=1` / `0` / `2`** *(Live, default `1` = Smooth 2x)* — selects the Frame Generation engine live in Web UI (**Performance -> Frame Generation** or `L1 + R1 + D-Pad Up`): `1` = **Smooth 2x** (default: bidirectional `N-1 ↔ N`, cleanest image and minimal ghosting for `30 → 60` and `40 → 80`); `0` = **Low-Latency 2x** (forward `N+0.5` + DualSense ATW, 0 ms holdback, lowest input lag for `40 → 80`); `2` = **Smooth 3x** (experimental `40 → 120 FPS` on 120 Hz using `buf[2]` & `buf[3]`; shows slightly more ghosting than Smooth 2x).
 * **`L1 + R1 + D-Pad Down` (DualSense Shortcut)** *(Live)* — instantly toggles **Minigame Mode (30 FPS)** on/off with a PS5 notification (useful for per-frame `.ysc` minigames like safe cracking or hotwiring without opening Web UI). Works in FG, VRR LFC, and native modes.
 * **`atw=1`** *(Live, default ON)* — enables DualSense right-stick Asynchronous Timewarp (ATW) camera prediction on generated frames (`-8` to `12.5 ms` camera turn latency). Can be toggled live in the Web UI (**Performance -> Frame Generation**) without restarting the game.
 * **`no_lens_dist=1`** *(Live, default OFF)* — disables subtle edge lens distortion ("fish-eye" warp), especially helpful when paired with higher Camera FOV values. Saved in `/data/vicetuner/config.txt` alongside all live Visuals sliders (`sl_saturation`, `sl_exposure`, `sl_color_temp`, `sl_bloom`).
@@ -171,4 +171,4 @@ All tweaks below can be combined with any preset above (load the payload **befor
 * **`low_volumetric=1`** *(PS5 & PS5 Pro)* — lowers volumetric clouds & fog quality (raymarch + lighting) for extra GPU FPS.
 * **`lod_scale=75`** *(PS5 & PS5 Pro, `50`–`100`%)* — lowers draw distance to reduce **both CPU and GPU** load in dense city areas.
 * **`low_bvh=1`** *(PS5 & PS5 Pro)* — lowers the ray-tracing BVH geometry tree quality to reduce **CPU and GPU** RT overhead.
-* **`base_highres=1`** *(Base PS5)* — expands base PS5 video memory at startup so you can run higher `res_pct` ratios (e.g. `output_res=1440` + `res_pct=75–80`; `75` is recommended, `80` dips below 30 FPS, `90–100` crashes).
+* **`base_highres=1`** *(Base PS5, incompatible with `fg=1`)* — expands base PS5 video memory at startup so you can run higher `res_pct` ratios without Frame Generation (e.g. `output_res=1440` + `res_pct=75–80`; `75` is recommended, `80` dips below 30 FPS, `90–100` crashes). Cannot be combined with `fg=1` on Base PS5 due to Main Pool memory limits (automatically skipped if `fg=1` is enabled to prevent `CE-108255-1`).

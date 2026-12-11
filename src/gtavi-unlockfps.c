@@ -54,7 +54,7 @@
 #include <ps5/kernel.h>
 #endif
 
-#define TOOL_VERSION "2.2.0"
+#define TOOL_VERSION "2.3.0"
 
 /* Process name shown by payload managers (PLDMGR lists names ending in .elf;
  * kernel keeps at most 19 chars). */
@@ -1090,12 +1090,12 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
         }
     } else if (g_cfg.fg) {
         if (verify_main_pool(pid, base, "fg_rt")) {
-            if (write_main_pool(pid, base, POOL_STOCK - 0x02000000ull, "fg_rt"))
-                logmsg("OK", "fg_rt: reserved 32 MB from main pool (%llu -> %llu MB)",
+            if (write_main_pool(pid, base, POOL_STOCK - 0x04000000ull, "fg_rt"))
+                logmsg("OK", "fg_rt: reserved 64 MB from main pool (%llu -> %llu MB)",
                        (unsigned long long)(POOL_STOCK >> 20),
-                       (unsigned long long)((POOL_STOCK - 0x02000000ull) >> 20));
+                       (unsigned long long)((POOL_STOCK - 0x04000000ull) >> 20));
             else
-                logmsg("WARN", "fg_rt: failed to reserve 32 MB from main pool; continuing");
+                logmsg("WARN", "fg_rt: failed to reserve 64 MB from main pool; continuing");
         }
     }
     if (g_cfg.res_pct > 0)
@@ -1201,6 +1201,7 @@ static int patch_gtavi_session(uint32_t pid, const char *titleid, int already_op
     vt_bridge_attach(pid, base);
 #endif
     logmsg("OK", "boot patches applied in %lu ms", elapsed_ms() - found_ms);
+    ps5_log_flush();
 
 #ifndef HOST_TEST
     if (*frozen) {
@@ -1277,6 +1278,7 @@ int main(void) {
     int first_session = 1, replaced = 0;
 
     ps5_sys_init_clock();
+    signal(SIGPIPE, SIG_IGN);
 #ifndef HOST_TEST
     syscall(SYS_thr_set_name, -1, PROC_NAME);
 #endif
